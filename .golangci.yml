@@ -1,0 +1,14 @@
+version: "2"
+
+linters:
+  # The standard set (errcheck, govet, ineffassign, staticcheck, unused) plus a
+  # few that pay for themselves on a public, standard-library-only package.
+  default: standard
+  enable:
+    - misspell
+    - revive
+    - unconvert
+
+formatters:
+  enable:
+    - gofmt

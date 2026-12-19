@@ -1,0 +1,4 @@
+# HL7 fixtures are byte-exact specifications — the corpus invariants assert that
+# parsing and serializing returns the input unchanged, so Git must not touch
+# their line endings.
+*.hl7 -text

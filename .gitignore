@@ -1,0 +1,38 @@
+# Built binaries. Anchored to the repo root so the cmd/svnfld/ package
+# directory is NOT ignored — a bare "svnfld" line would match it.
+/svnfld
+/dist/
+/bin/
+
+# Compiled object files and shared libraries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binaries built with `go test -c`
+*.test
+
+# Coverage and profiling output
+coverage.out
+coverage.html
+*.cover
+*.prof
+
+# Dependency directory (unused; hl7/* is stdlib-only)
+vendor/
+
+# Go workspace files
+go.work
+go.work.sum
+
+# Editor and OS cruft
+.DS_Store
+*.swp
+.idea/
+.vscode/
+
+# Note: testdata/fuzz/ is intentionally NOT ignored. Inputs that fail a
+# fuzz target are written there by `go test -fuzz` and belong in version
+# control as regression seeds.

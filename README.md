@@ -1,0 +1,169 @@
+# svnfld
+
+Sevenfold — an HL7v2 viewer, editor, and query tool for the terminal.
+
+The `hl7` package parses HL7 version 2 messages into a lossless span tree: the original
+bytes stay untouched, parsing never fails, and anything odd about the input comes back as
+a diagnostic instead of an error. The `hl7/mllp` package moves messages over MLLP, with
+TLS. The `svnfld` binary is a "jq for HL7v2" on top of them, plus `send` and `listen`, and
+an interactive viewer that opens when you give it a file in a terminal.
+
+## Use
+
+```sh
+go install github.com/austinmoody/svnfld/cmd/svnfld@latest
+
+svnfld 'PID-5.1' < msg.hl7             # SMITH
+svnfld 'PID-5.1' -f msg.hl7
+svnfld 'OBX[*]-3.1' -f msg.hl7         # one line per match
+cat batch.hl7 | svnfld 'RXA-5.1' --all # every message, not only the first
+svnfld 'PID' -f msg.hl7                # the whole segment, verbatim
+svnfld --json < msg.hl7                # {"MSH.9.1":"VXU","PID.5.1":"SMITH",...}
+svnfld 'OBX[*]-3.1' --json -f msg.hl7  # only the matching leaves
+svnfld --json --ndjson < batch.hl7     # one object per line
+svnfld --json < msg.hl7 | jq '."PID.5.1"'
+svnfld --version
+
+svnfld send engine:2575 -f msg.hl7     # MLLP; prints the ACK, exit 4 if not accepted
+svnfld send engine:2575 -f batch.hl7 | svnfld 'MSA-1' --all
+svnfld send engine:2575 --tls --ca ca.pem --cert me.pem --key me.key -f msg.hl7
+svnfld listen :2575                    # ACK everything AA, messages to stdout
+svnfld listen :2575 --out captured/    # one file per message
+svnfld listen :2575 --tls --cert srv.pem --key srv.key --ca clients.pem
+```
+
+Paths are `SEG-F.C.S` with `[n]`/`[*]` for segment occurrence and `(n)`/`(*)` for field
+repetition. JSON keys are positional and dotted — `PID.3[2].1`, `OBX[2].3.1` — with the
+index omitted when there is exactly one; only populated leaves are emitted, values are
+escape-decoded (`--raw` for the source bytes). Batches come out as a JSON array. There is no
+filtering or transformation syntax: anything past selection is `| jq`.
+
+Flags: `-f FILE`, `--json`, `--ndjson`, `--raw`, `--all`, `--strict`, `--hl7-version V`
+(override the dictionary version read from MSH-12), `--version`. Parse diagnostics go to
+stderr; `--strict` turns them into exit status 3.
+
+Exit status: `0` success, `1` no match (or nothing to send), `2` usage error, `3`
+diagnostics present with `--strict`, `4` transport or acknowledgement failure (`send`:
+connection, TLS, timeout, missing/malformed ACK, or any `AE`/`AR`/`CE`/`CR`; `listen`:
+bind failure).
+
+### Viewer
+
+```sh
+svnfld -f msg.hl7                      # interactive viewer
+cat msg.hl7 | svnfld                   # same, from a pipe (keys come from the terminal)
+svnfld -f msg.hl7 --hl7-version 2.3    # start with a dictionary override
+```
+
+The viewer opens when there is input, no path and no `--json`, and stdout is a terminal.
+The left pane is the message as a tree — segments, fields, repetitions, components,
+subcomponents — each row showing its path, the spec name and data type for the effective
+HL7 version, and the value. The right pane describes the selected element: segment, field,
+name, data type and its components, optionality, repeats, length, table, and the decoded
+and raw values. The status line shows message type, version (detected, fallback, or
+override), segment count, file name, diagnostics count, a modified marker once an edit is
+committed, and `n of N` when more than one message is open; `Tab` and `Shift-Tab` cycle
+through them.
+
+| Key | Action |
+| --- | --- |
+| `↑`/`k`, `↓`/`j` | move |
+| `→`/`l`, `←`/`h` | expand; collapse or go to parent |
+| `Enter` | edit the selected leaf value (`Enter` confirms, `Esc` cancels); on a composite, expand or collapse |
+| `Tab`, `Shift-Tab` | next and previous message |
+| `Home`/`g`, `End`/`G`, `PgUp`, `PgDn` | jump and page |
+| `/` | live filter by path or value; `Enter` keeps it, `Esc` clears it |
+| `e` | show or hide empty fields (including fields the dictionary defines but the message omits) |
+| `r` | raw view: the source bytes with the selected element highlighted |
+| `v` | cycle the dictionary version override: 2.3 → 2.3.1 → 2.4 → 2.5 → 2.5.1 → detected |
+| `w` | save |
+| `s` | send over MLLP to `HOST:PORT` and open the acknowledgement |
+| `Esc`, `x` | on an acknowledgement: back to the message it answers; close it |
+| `d` | list parse diagnostics |
+| `?` | help |
+| `Ctrl-N`/`Ctrl-P` | scroll the detail pane |
+| `q` | quit, asking first if there are unsaved edits |
+| `Ctrl-C` | quit immediately, discarding unsaved edits |
+
+**Editing** replaces one leaf value. The value is escaped, so typing a delimiter cannot
+change the message structure, and every byte outside the edited value is left as it was.
+The delimiter fields (MSH-1, MSH-2) are not editable, and adding or removing segments,
+fields, or repetitions is not supported yet.
+
+**Saving** writes back to the opened file when that file holds exactly one unframed message
+and has not changed on disk since it was opened. Otherwise — stdin, a batch or MLLP-framed
+file, an acknowledgement — `w` asks for a path, so a file the viewer cannot rewrite
+faithfully is never overwritten.
+
+**Sending** delivers the message as it stands, unsaved edits included, over plain TCP (for
+TLS use the `send` subcommand). The target is remembered for the session only. The reply
+opens as another message whose status line shows whether it was accepted, errored, or
+rejected; a refused connection or timeout is reported and the viewer keeps running.
+
+The viewer is the only part of the module that uses third-party code (Bubble Tea, bubbles,
+lipgloss), all confined to `internal/tui`; `go get github.com/austinmoody/svnfld/hl7` pulls
+none of it.
+
+### send and listen
+
+`send` runs the input through intake (framing stripped, batch envelopes dropped), delivers
+every message on one connection, and writes each acknowledgement to stdout — so the output
+is valid input for another `svnfld`. A transport failure stops the run; an errored or
+rejected ACK is reported and the remaining messages still go. `--timeout D` bounds each
+exchange (default 30s). TLS: `--tls`, `--ca FILE` (trust that bundle instead of the system
+roots), `--cert`/`--key FILE` (client certificate), `--insecure` (skip verification).
+
+`listen` writes every message out and acknowledges it `AA` once stored — `AE`, with the reason in MSA-3, if it could not be. With `--out DIR` each message
+gets its own file, `<UTC time>_<MSH-10>.hl7`, written whole and never overwritten, so an
+interrupted run cannot corrupt what was already captured and each file can be processed as
+it lands. Without `--out`, messages stream to stdout. `--tls --cert --key` serves TLS;
+adding `--ca` requires and verifies client certificates. It runs until interrupted.
+
+Saved targets and TLS profiles are not implemented yet; when they are, they will live under
+`os.UserConfigDir()/svnfld/` (`~/.config/svnfld/` on Linux, `~/Library/Application
+Support/svnfld/` on macOS).
+
+Build with a version string: `go build -ldflags "-X main.version=1.2.3" ./cmd/svnfld`.
+
+### Library
+
+```go
+import "github.com/austinmoody/svnfld/hl7"
+
+for _, item := range hl7.Ingest(input) {      // de-frames MLLP, splits batches
+    m := item.Message
+    fmt.Println(m.Value(m.Segment("PID").Field(5).Span))   // escape-decoded
+    fmt.Println(m.Diagnostics)                             // anything unusual
+}
+```
+
+`hl7.Parse(input)` parses one message directly. `Message.Raw` gives verbatim bytes,
+`Message.Value` gives escape-decoded text, and `Message.HitAt(offset)` says which element
+sits at a byte offset.
+
+```go
+import "github.com/austinmoody/svnfld/hl7/mllp"
+
+ack, err := mllp.Send(ctx, mllp.Client{Addr: "engine:2575"}, m.Serialize())
+r := mllp.Classify(ack)                        // r.Class: Accepted, Errored, Rejected, Malformed
+
+l, _ := mllp.Listen(ctx, ":2575", mllp.TLSConfig{}, func(m *hl7.Message) *hl7.Message {
+    return hl7.Parse(mllp.BuildACK(m, mllp.AA, ""))
+})
+_ = l.Serve()
+```
+
+## Develop
+
+```sh
+go test ./...
+go test -run Fuzz -fuzz FuzzParse -fuzztime 60s ./hl7
+go test -run Fuzz -fuzz FuzzReader -fuzztime 60s ./hl7/mllp
+go vet ./... && golangci-lint run
+```
+
+CI (`.github/workflows/ci.yml`) runs the same on every PR into `develop` or `main`: build,
+vet, race-enabled tests, golangci-lint, a gofmt / `go mod tidy` drift check, and 30 seconds of
+`FuzzParse`. All four checks must be green to merge (`.github/rulesets/`).
+
+Licensed under the Apache License 2.0 — see `LICENSE` and `NOTICE`.
