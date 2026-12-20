@@ -46,6 +46,7 @@ and by nothing else.
 | `mllp/nonstandard_delims.mllp` | `corpus/nonstandard_delims.hl7` | wrapped in one MLLP frame |
 | `mllp/single.mllp` | `corpus/oru_r01_v24.hl7` | a final CR is added, then wrapped in one MLLP frame |
 | `mllp/two_frames.mllp` | `corpus/oru_r01_v24.hl7`, then MS [`ADT04-251.hl7`][ms-adt04-251] (ADT^A04, v2.3), copied as described above | each gets a final CR and its own MLLP frame, back to back |
+| `mllp/two_frames_no_trailing_cr.mllp` | `mllp/two_frames.mllp` | the final CR of each framed message is removed |
 | `mllp/leading_garbage.mllp` | `mllp/single.mllp` | preceded by the bytes `junk\x00\xff before` |
 | `mllp/truncated.mllp` | `corpus/oru_r01_v24.hl7` | a start-of-block byte and the first 40 bytes, with no end-of-block |
 

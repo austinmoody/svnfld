@@ -150,6 +150,7 @@ func TestInput(t *testing.T) {
 	runTable(t, []runCase{
 		{name: "-f - is stdin", args: []string{"MSH-9.1", "-f", "-"}, fixture: "vxu_v04.hl7", wantOut: "VXU\n"},
 		{name: "mllp framed", args: []string{"PID-3"}, stdin: "\x0bMSH|^~\\&|A|B|||20240101||ADT^A01|1|P|2.5.1\rPID|1||X\r\x1c\r", wantOut: "X\n"},
+		{name: "two mllp frames without trailing CRs", args: []string{"MSH-10", "--all"}, stdin: "\x0bMSH|^~\\&|A|B|||20240101||ADT^A01|CTL1|P|2.5.1\rPID|1||X\x1c\r\x0bMSH|^~\\&|A|B|||20240101||ADT^A01|CTL2|P|2.5.1\rPID|1||Y\x1c\r", wantOut: "CTL1\nCTL2\n"},
 		{name: "batch envelopes skipped", args: []string{"MSH-3.1", "--all"}, fixture: "batch.hl7", wantOut: strings.Repeat("WIR11.3.2\n", 5)},
 		{name: "envelope segments never queried", args: []string{"FHS-3", "--all"}, fixture: "batch.hl7", wantExit: ExitNoMatch},
 		{name: "unknown version diagnostic", args: []string{"PID-1"}, stdin: "MSH|^~\\&|A|B|||20240101||ADT^A01|1|P|9.9\rPID|1", wantOut: "1\n", wantErrHas: []string{"unknownVersion", "9.9", "2.5.1"}},
