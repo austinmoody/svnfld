@@ -12,6 +12,7 @@ and the leading bytes while the `Reader` (a live stream) cannot.
 | --- | --- | --- |
 | `single.mllp` | one frame holding `corpus/oru_r01_v24.hl7` plus a final CR | one message |
 | `two_frames.mllp` | two frames back to back: the v2.4 ORU, then an ADT^A04 | two messages |
+| `two_frames_no_trailing_cr.mllp` | `two_frames.mllp` with the final CR of each framed message removed | two messages, identical in content to `two_frames.mllp` |
 | `leading_garbage.mllp` | bytes (including NUL and 0xFF) before the first 0x0B | garbage discarded, one message |
 | `truncated.mllp` | 0x0B and 40 bytes, no end-of-block | no message; unexpected EOF |
 | `empty_frame.mllp` | 0x0B immediately followed by 0x1C 0x0D | one empty message |

@@ -23,6 +23,28 @@ func TestNormalize(t *testing.T) {
 		{"empty", "", ""},
 		// A lone 0x1C that is not part of the end-of-block pair is content.
 		{"unpaired end block byte", "MSH|^~\\&|A\x1cB", "MSH|^~\\&|A\x1cB"},
+		// A removed end-of-block leaves a line boundary, so content on either
+		// side of it never shares a line — unless a terminator is already there.
+		{"two frames, first without terminator", "\x0bMSH|^~\\&|A\x1c\r\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\rMSH|^~\\&|B"},
+		{"two frames, first ends with CR", "\x0bMSH|^~\\&|A\r\x1c\r\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\rMSH|^~\\&|B"},
+		{"two frames, first ends with LF", "\x0bMSH|^~\\&|A\n\x1c\r\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\nMSH|^~\\&|B"},
+		{"two frames, first ends with CRLF", "\x0bMSH|^~\\&|A\r\n\x1c\r\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\r\nMSH|^~\\&|B"},
+		{"CR between frames", "\x0bMSH|^~\\&|A\x1c\r\r\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\rMSH|^~\\&|B"},
+		{"LF between frames", "\x0bMSH|^~\\&|A\x1c\r\n\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\nMSH|^~\\&|B"},
+		{"CRLF between frames", "\x0bMSH|^~\\&|A\x1c\r\r\n\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\r\nMSH|^~\\&|B"},
+		{"empty frame between two frames", "\x0bMSH|^~\\&|A\x1c\r\x0b\x1c\r\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\rMSH|^~\\&|B"},
+		{"framing only at the start", "\x0b\x1c\r", ""},
+		{"end-of-block pair inside unframed content", "MSH|^~\\&|A\rPID|1\x1c\rPV1|1", "MSH|^~\\&|A\rPID|1\rPV1|1"},
+		{"content after the last end-of-block", "\x0bMSH|^~\\&|A\x1c\rtrailing", "MSH|^~\\&|A\rtrailing"},
+		// The terminator may sit behind further framing bytes.
+		{"CR after the next start-of-block", "\x0bMSH|^~\\&|A\x1c\r\x0b\rMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\rMSH|^~\\&|B"},
+		{"CR after an empty frame", "\x0bMSH|^~\\&|A\x1c\r\x0b\x1c\r\rMSH|^~\\&|B", "MSH|^~\\&|A\rMSH|^~\\&|B"},
+		// After a lone 0x1C the boundary is LF: normalize never itself
+		// completes an end-of-block pair.
+		{"lone end block byte before the end-of-block", "\x0bMSH|^~\\&|A\x1c\x1c\r\x0bMSH|^~\\&|B\x1c\r", "MSH|^~\\&|A\x1c\nMSH|^~\\&|B"},
+		// A start-of-block is only dropped: a 0x0B inside a line does not
+		// split it.
+		{"start-of-block in the middle of a line", "MSH|^~\\&|A\rOBX|1|TX|||one\x0btwo||||||F", "MSH|^~\\&|A\rOBX|1|TX|||onetwo||||||F"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,11 +82,15 @@ func TestNormalizeDoesNotCopyCleanInput(t *testing.T) {
 }
 
 func TestIngestSplitsOnMSHBoundaries(t *testing.T) {
+	frameA := "MSH|^~\\&|A|B|||20240101||ADT^A01|CTL1|P|2.5.1\rPID|1||X"
+	frameB := "MSH|^~\\&|A|B|||20240101||ADT^A01|CTL2|P|2.5.1\rPID|1||Y"
 	tests := []struct {
 		name      string
 		input     string
 		wantKinds []ItemKind
 		wantFirst string
+		// wantSources, when set, pins the exact source of every item.
+		wantSources []string
 	}{
 		{
 			name:      "single message",
@@ -96,6 +122,13 @@ func TestIngestSplitsOnMSHBoundaries(t *testing.T) {
 			wantKinds: []ItemKind{ItemEnvelope, ItemMessage, ItemEnvelope},
 			wantFirst: "FHS|^~\\&|F\rBHS|^~\\&|B\r",
 		},
+		{
+			name:        "two frames without trailing CR",
+			input:       "\x0b" + frameA + "\x1c\r\x0b" + frameB + "\x1c\r",
+			wantKinds:   []ItemKind{ItemMessage, ItemMessage},
+			wantFirst:   frameA + "\r",
+			wantSources: []string{frameA + "\r", frameB},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -110,6 +143,13 @@ func TestIngestSplitsOnMSHBoundaries(t *testing.T) {
 			}
 			if got := string(items[0].Message.Source); got != tc.wantFirst {
 				t.Errorf("first item source = %q, want %q", got, tc.wantFirst)
+			}
+			if tc.wantSources != nil {
+				for i, want := range tc.wantSources {
+					if got := string(items[i].Message.Source); got != want {
+						t.Errorf("item %d source = %q, want %q", i, got, want)
+					}
+				}
 			}
 			assertNothingDropped(t, []byte(tc.input), items)
 		})
