@@ -13,6 +13,7 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/spec"
@@ -53,6 +54,9 @@ type Options struct {
 	// listenReady, when set, is told the address listen bound before it
 	// starts serving. Tests use it to bind ":0" without a port race.
 	listenReady func(net.Addr)
+	// listenWriteTimeout, when positive, overrides the 30 s WriteTimeout
+	// that listen sets on its listener, so tests can use a short one.
+	listenWriteTimeout time.Duration
 }
 
 // ViewerInput is what dispatch hands the interactive viewer: the parsed
@@ -348,7 +352,8 @@ func usage(w io.Writer) {
        svnfld [PATH] [flags] [-f FILE]
        svnfld --json [PATH] [flags] [-f FILE]
        svnfld send HOST:PORT [--tls ...] [--timeout D] [-f FILE]
-       svnfld listen [HOST]:PORT [--out DIR] [--tls --cert F --key F [--ca F]]
+       svnfld listen [HOST]:PORT [--out DIR] [--max-connections N] [--max-frame-size B]
+                                [--read-timeout D] [--tls --cert F --key F [--ca F]]
        svnfld --version
 
 View an HL7v2 message interactively, query one element of it, or dump it as
@@ -374,9 +379,13 @@ send  delivers every message on input over MLLP and prints each ACK to stdout
 
 listen  accepts MLLP connections, writes every message out, and acknowledges it
         AA once stored (AE if it could not be stored)
-  --out DIR       one file per message, <utc-time>_<MSH-10>.hl7 (default stdout)
-  --tls           serve TLS with --cert/--key FILE; --ca FILE requires and
-                  verifies client certificates
+  --out DIR           one file per message, <utc-time>_<MSH-10>.hl7 (default stdout)
+  --max-connections N refuse connections beyond N (default 16)
+  --max-frame-size B  close a connection whose frame exceeds B bytes (default 8388608)
+  --read-timeout D    close a connection that takes longer than D to send one
+                      frame; 0 means no limit (default 0)
+  --tls               serve TLS with --cert/--key FILE; --ca FILE requires and
+                      verifies client certificates
 
 exit status: 0 success, 1 no match or nothing to send, 2 usage error,
              3 diagnostics with --strict, 4 transport or acknowledgement failure

@@ -86,7 +86,9 @@ func TestReader(t *testing.T) {
 		{name: "empty frame", stream: Frame(nil), want: [][]byte{{}}, wantEOF: true},
 		{name: "binary garbage inside", stream: Frame(garbage[:2]), want: [][]byte{garbage[:2]}, wantEOF: true},
 		{name: "lone 0x1C is data", stream: Frame([]byte{'a', 0x1c, 'b'}), want: [][]byte{{'a', 0x1c, 'b'}}, wantEOF: true},
+		{name: "0x1C run is data", stream: append([]byte{0x0b}, append(bytes.Repeat([]byte{0x1c}, 6), 0x0d)...), want: [][]byte{bytes.Repeat([]byte{0x1c}, 5)}, wantEOF: true},
 		{name: "too large", stream: Frame(bytes.Repeat([]byte("x"), 100)), maxSize: 50, want: nil, wantErr: ErrFrameTooLarge},
+		{name: "0x1C flood over limit", stream: append([]byte{0x0b}, bytes.Repeat([]byte{0x1c}, 200)...), maxSize: 50, want: nil, wantErr: ErrFrameTooLarge},
 		{name: "exactly at limit", stream: Frame(bytes.Repeat([]byte("x"), 50)), maxSize: 50, want: [][]byte{bytes.Repeat([]byte("x"), 50)}, wantEOF: true},
 	}
 	for _, tc := range tests {

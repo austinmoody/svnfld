@@ -29,6 +29,7 @@ svnfld send engine:2575 -f batch.hl7 | svnfld 'MSA-1' --all
 svnfld send engine:2575 --tls --ca ca.pem --cert me.pem --key me.key -f msg.hl7
 svnfld listen :2575                    # ACK everything AA, messages to stdout
 svnfld listen :2575 --out captured/    # one file per message
+svnfld listen :2575 --max-connections 32 --max-frame-size 4194304 --read-timeout 30s
 svnfld listen :2575 --tls --cert srv.pem --key srv.key --ca clients.pem
 ```
 
@@ -113,11 +114,26 @@ rejected ACK is reported and the remaining messages still go. `--timeout D` boun
 exchange (default 30s). TLS: `--tls`, `--ca FILE` (trust that bundle instead of the system
 roots), `--cert`/`--key FILE` (client certificate), `--insecure` (skip verification).
 
-`listen` writes every message out and acknowledges it `AA` once stored — `AE`, with the reason in MSA-3, if it could not be. With `--out DIR` each message
+`listen` writes every message out and acknowledges it `AA` once stored — `AE`, with fixed text in MSA-3, if it could not be (the cause goes to stderr). With `--out DIR` each message
 gets its own file, `<UTC time>_<MSH-10>.hl7`, written whole and never overwritten, so an
 interrupted run cannot corrupt what was already captured and each file can be processed as
 it lands. Without `--out`, messages stream to stdout. `--tls --cert --key` serves TLS;
 adding `--ca` requires and verifies client certificates. It runs until interrupted.
+
+`listen` also limits what a peer can consume: `--max-connections N` (default 16) refuses
+connections beyond N, `--max-frame-size BYTES` (default 8388608) closes a connection whose
+frame exceeds that many bytes, and `--read-timeout D` (default 0, no limit) closes a
+connection that takes longer than D to deliver one frame. One message is parsed and written
+at a time, and a peer that does not read its acknowledgement is dropped after 30 seconds.
+Live reply buffers are about `5 × max-connections × max-frame-size` in the worst case — an
+ACK echoes MSH fields with escaping, so a reply can be 5× its frame (a raw 0x0B becomes
+`\X0B\`) — about 0.6 GiB at the defaults — plus one parse tree at a time (`listen` handles
+one message at a time). Resident memory runs higher than the live figure until the Go heap
+collector catches up; measured on the whole listener at the defaults with 16 peers each
+sending one nearly-8 MiB frame whose replies are never read, peak resident was about 2.6 GiB
+(`|` frames), so size for roughly that. Parsing one frame after the allocation fix peaked at
+1.66 GiB for an 8 MiB `|` frame (1.08 GiB `~`, 0.71 GiB `^`, 0.27 GiB `&`); a 16 MiB `|` frame
+peaked at 3.32 GiB, which is why the frame-size default is 8 MiB.
 
 Saved targets and TLS profiles are not implemented yet; when they are, they will live under
 `os.UserConfigDir()/svnfld/` (`~/.config/svnfld/` on Linux, `~/Library/Application
