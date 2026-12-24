@@ -371,15 +371,23 @@ func TestListenerACKIsExactlyOneFrame(t *testing.T) {
 	var buf bytes.Buffer
 	_, _ = io.Copy(&buf, raw) // read until the deadline
 	rd := NewReader(bytes.NewReader(buf.Bytes()))
-	frames := 0
+	var frames [][]byte
 	for {
-		if _, err := rd.ReadMessage(); err != nil {
+		frame, err := rd.ReadMessage()
+		if err != nil {
 			break
 		}
-		frames++
+		frames = append(frames, bytes.Clone(frame))
 	}
-	if frames != 1 {
-		t.Errorf("listener replied with %d frames, want exactly 1: %q", frames, buf.Bytes())
+	if len(frames) != 1 {
+		t.Fatalf("listener replied with %d frames, want exactly 1: %q", len(frames), buf.Bytes())
+	}
+	ack := hl7.Parse(frames[0])
+	if len(ack.Segments) != 2 {
+		t.Errorf("ACK has %d segments, want 2: %q", len(ack.Segments), frames[0])
+	}
+	if got, want := value(ack, "MSA-2"), "X\x1c\r\x0bMSH\rZZZ"; got != want {
+		t.Errorf("MSA-2 = %q, want the received control ID %q", got, want)
 	}
 }
 

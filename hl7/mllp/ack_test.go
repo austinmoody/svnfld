@@ -116,6 +116,17 @@ func TestBuildACK(t *testing.T) {
 			wantDel: hl7.StandardDelimiters(),
 		},
 		{
+			name: "binary garbage", src: corpus(t, "garbage.hl7"), code: AA,
+			want:    map[string]string{"MSH-9.1": "ACK", "MSA-1": "AA", "MSA-2": ""},
+			wantDel: hl7.StandardDelimiters(),
+		},
+		{
+			// A decoded field separator in an echoed value must not add a field.
+			name: "field separator in echoed values", src: []byte(`MSH|^~\&|A\F\1|B\F\2|C\F\3|D\F\4|20240101||ADT^A\F\01|M\F\1|P\F\5|2\F\5` + "\r"), code: AA,
+			want:    map[string]string{"MSH-3": "C|3", "MSH-4": "D|4", "MSH-5": "A|1", "MSH-6": "B|2", "MSH-9.2": "A|01", "MSH-11": "P|5", "MSH-12": "2|5", "MSA-2": "M|1"},
+			wantDel: hl7.StandardDelimiters(),
+		},
+		{
 			name: "no trigger event or processing ID", src: []byte("MSH|^~\\&|A|B|C|D|20240101||ADT|MSG001||2.5.1\r"), code: AA,
 			want:    map[string]string{"MSH-9": "ACK", "MSH-9.2": "", "MSH-11": "P", "MSA-1": "AA", "MSA-2": "MSG001", "MSA-3": ""},
 			wantDel: hl7.StandardDelimiters(),
@@ -346,6 +357,7 @@ func TestBuildACKRejectsUnsafeDelimiters(t *testing.T) {
 		{"field separator 0x1C", msg(0x1C, "^~\\&")},
 		{"subcomponent delimiter 0x0B", msg('|', "^~\\\x0b")},
 		{"escape character X", msg('|', "^~X&")},
+		{"escape character x", msg('|', "^~x&")},
 		{"escape character 0", msg('|', "^~0&")},
 		{"repeated delimiter", msg('|', "^^^^")},
 		{"space as field separator", msg(' ', "^~\\&")},
@@ -376,9 +388,10 @@ func TestBuildACKRejectsUnsafeDelimiters(t *testing.T) {
 func FuzzBuildACK(f *testing.F) {
 	for _, name := range []string{"adt_a01.hl7", "oru_r01_v24.hl7", "vxu_v04.hl7", "oru_r01.hl7", "rsp_k11.hl7", "mdm_t02.hl7", "crlf_endings.hl7", "nonstandard_delims.hl7", "truncated.hl7", "garbage.hl7", "batch.hl7"} {
 		b, err := os.ReadFile(filepath.Join("..", "..", "testdata", "corpus", name))
-		if err == nil {
-			f.Add(b)
+		if err != nil {
+			f.Fatal(err) // a renamed fixture must fail loudly, not drop its seed
 		}
+		f.Add(b)
 	}
 	// The cases from the table tests above: escaped and raw structural bytes
 	// in echoed fields, and unsafe declared delimiters.

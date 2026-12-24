@@ -117,14 +117,15 @@ var ControlID = func() string {
 }
 
 // BuildACK builds the acknowledgement for a received message: an MSH and an
-// MSA segment, terminated by CR, using the received message's own field
-// separator and encoding characters when they are safe to echo — all five
-// distinct, printable ASCII characters that are not letters, digits, or
-// spaces — and the standard |^~\& set otherwise, so the sender can read it
-// with the delimiters it chose. Sender and receiver (MSH-3..6) are swapped,
-// MSH-9 is ACK with the received trigger event, MSH-11 echoes the received
-// processing ID (P when absent), MSH-12 echoes the received version,
-// MSA-1 carries the code, MSA-2 the received control ID, and MSA-3 the text.
+// MSA segment, terminated by CR. When the received delimiters are safe to
+// echo — all five distinct, printable ASCII characters that are not letters,
+// digits, or spaces — the ACK uses them, so the sender can read it with the
+// delimiters it chose; in every other case it uses the standard |^~\& set.
+// Either way the ACK's own MSH-1 and MSH-2 declare the set in use, so a
+// conforming reader copes. Sender and receiver (MSH-3..6) are swapped, MSH-9
+// is ACK with the received trigger event, MSH-11 echoes the received
+// processing ID (P when absent), MSH-12 echoes the received version, MSA-1
+// carries the code, MSA-2 the received control ID, and MSA-3 the text.
 //
 // Every echoed value, the code, and the text are escaped so that delimiters
 // cannot alter the segment and CR, LF, 0x0B, and 0x1C are written as hex
@@ -132,9 +133,8 @@ var ControlID = func() string {
 // frame whatever the received message held, and each value still decodes to
 // what was received.
 //
-// A received message with no header, or one whose declared delimiters are not
-// safe to echo, is acknowledged with the standard |^~\& set; there is
-// nothing sensible to echo, and the sender already has a diagnostic.
+// A received message with no header is acknowledged with the standard set;
+// there is nothing sensible to echo, and the sender already has a diagnostic.
 func BuildACK(received *hl7.Message, code Code, text string) []byte {
 	d := hl7.StandardDelimiters()
 	if received != nil && received.Segment("MSH") != nil && safeDelimiters(received.Delimiters) {
