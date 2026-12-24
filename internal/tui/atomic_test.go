@@ -167,6 +167,47 @@ func TestWriteFileAtomic(t *testing.T) {
 		}
 	})
 
+	t.Run("read-only file through a symlink names the link, not the resolved file", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores file modes")
+		}
+		dir := t.TempDir()
+		realFile := filepath.Join(dir, "real.hl7")
+		old := []byte("old")
+		if err := os.WriteFile(realFile, old, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dir, "link.hl7")
+		if err := os.Symlink(realFile, link); err != nil {
+			t.Fatal(err)
+		}
+		err := writeFileAtomic(link, data)
+		if err == nil {
+			t.Fatal("no error for a read-only target")
+		}
+		if !strings.Contains(err.Error(), link) {
+			t.Errorf("error %q does not name the path as given %q", err, link)
+		}
+		// The step-3 open fails on the resolved target: without innerErr the
+		// error text would expose it.
+		if strings.Contains(err.Error(), realFile) {
+			t.Errorf("error %q exposes the resolved path %q", err, realFile)
+		}
+		if strings.Contains(err.Error(), ".svnfld-") {
+			t.Errorf("error %q exposes the temporary file name", err)
+		}
+		var re *replaceError
+		if errors.As(err, &re) {
+			t.Error("a read-only target must stay a plain error, not a replaceError")
+		}
+		if got := readFile(t, realFile); !bytes.Equal(got, old) {
+			t.Errorf("target content = %q, want the unchanged %q", got, old)
+		}
+		if left := tempLeftovers(t, dir); len(left) > 0 {
+			t.Errorf("temporary files left behind: %v", left)
+		}
+	})
+
 	t.Run("read-only directory cannot hold the temporary file", func(t *testing.T) {
 		if os.Geteuid() == 0 {
 			t.Skip("root ignores file modes")
@@ -191,6 +232,11 @@ func TestWriteFileAtomic(t *testing.T) {
 		}
 		if !strings.Contains(err.Error(), path) {
 			t.Errorf("error %q does not name the path %q", err, path)
+		}
+		// os.CreateTemp's error carries the name it tried: without innerErr
+		// the error text would expose it.
+		if strings.Contains(err.Error(), ".svnfld-") {
+			t.Errorf("error %q exposes the temporary file name", err)
 		}
 		if got := readFile(t, path); !bytes.Equal(got, old) {
 			t.Errorf("content = %q, want the unchanged %q", got, old)
@@ -236,33 +282,69 @@ func TestWriteFileAtomicHookFailures(t *testing.T) {
 		}
 	}
 
+	// assertClosed checks that a failing hook's file was closed by the
+	// cleanup: f.Stat() must fail with os.ErrClosed afterwards.
+	assertClosed := func(t *testing.T, f *os.File, what string) {
+		t.Helper()
+		if f == nil {
+			t.Fatal("the hook did not run")
+		}
+		if _, err := f.Stat(); err == nil {
+			t.Errorf("the temporary file was not closed after the failed %s", what)
+		} else if !errors.Is(err, os.ErrClosed) {
+			t.Errorf("f.Stat() after the failed %s: %v, want os.ErrClosed", what, err)
+		}
+	}
+
 	t.Run("write fails partway", func(t *testing.T) {
 		dir, path := setup(t)
+		var tmpFile *os.File
 		swapHook(t, &writeHook, func(f *os.File, d []byte) error {
+			tmpFile = f
 			if _, err := f.Write(d[:len(d)/2]); err != nil {
 				return err
 			}
-			return fail
+			// The injected failure carries the temp file's path, so the
+			// error-text assertions can fail if innerErr is removed.
+			return &os.PathError{Op: "write", Path: f.Name(), Err: fail}
 		})
-		check(t, dir, path, writeFileAtomic(path, data))
+		err := writeFileAtomic(path, data)
+		check(t, dir, path, err)
+		assertClosed(t, tmpFile, "write")
 	})
 
 	t.Run("sync fails", func(t *testing.T) {
 		dir, path := setup(t)
-		swapHook(t, &syncHook, func(_ *os.File) error { return fail })
-		check(t, dir, path, writeFileAtomic(path, data))
+		var tmpFile *os.File
+		swapHook(t, &syncHook, func(f *os.File) error {
+			tmpFile = f
+			return &os.PathError{Op: "sync", Path: f.Name(), Err: fail}
+		})
+		err := writeFileAtomic(path, data)
+		check(t, dir, path, err)
+		assertClosed(t, tmpFile, "sync")
 	})
 
 	t.Run("rename fails", func(t *testing.T) {
 		dir, path := setup(t)
-		swapHook(t, &renameHook, func(_, _ string) error { return fail })
+		swapHook(t, &renameHook, func(oldpath, newpath string) error {
+			// LinkError carries both paths: without innerErr the error text
+			// would expose the temporary file name.
+			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: fail}
+		})
 		check(t, dir, path, writeFileAtomic(path, data))
 	})
 
 	t.Run("setting the owner or group fails", func(t *testing.T) {
 		dir, path := setup(t)
-		swapHook(t, &chownHook, func(_ *os.File, _ os.FileInfo) error { return fail })
-		check(t, dir, path, writeFileAtomic(path, data))
+		var tmpFile *os.File
+		swapHook(t, &chownHook, func(f *os.File, _ os.FileInfo) error {
+			tmpFile = f
+			return &os.PathError{Op: "chown", Path: f.Name(), Err: fail}
+		})
+		err := writeFileAtomic(path, data)
+		check(t, dir, path, err)
+		assertClosed(t, tmpFile, "chown")
 	})
 
 	t.Run("rename fails through a symlink and names the link", func(t *testing.T) {
@@ -276,7 +358,11 @@ func TestWriteFileAtomicHookFailures(t *testing.T) {
 		if err := os.Symlink(realFile, link); err != nil {
 			t.Fatal(err)
 		}
-		swapHook(t, &renameHook, func(_, _ string) error { return fail })
+		swapHook(t, &renameHook, func(oldpath, newpath string) error {
+			// newpath is the resolved target: without innerErr the error text
+			// would expose it.
+			return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: fail}
+		})
 		err := writeFileAtomic(link, data)
 		if err == nil {
 			t.Fatal("no error with an injected rename failure")
