@@ -105,3 +105,15 @@ Fuzz crashers land in `hl7/testdata/fuzz/` and are committed as regression seeds
   `develop` → `main`. All four CI checks (`test`, `lint`, `tidy`, `fuzz`) must be green.
 - Embedded dictionary data is MIT from `fernandojsg/hl7-dictionary`; any change touching it
   must keep the root `NOTICE` and `hl7/spec/data/NOTICE.md` accurate.
+
+### CI gotchas
+
+- CI's `golangci-lint-action` (v9.x) bundles a newer golangci-lint than a local v2.1.x and
+  flags more errcheck cases — notably **receiving an error from a `chan error` without
+  checking it** (`<-ch`). Always write `err := <-ch` / `case err := <-ch:` and handle it.
+- Tests that rely on kernel TCP buffer sizes (flooding small frames to make a write block)
+  are platform- and CI-fragile, especially under `-race` where the server is CPU-bound.
+  For write-timeout behavior, make the *reply* large (e.g. one frame with a 16 MiB MSH-3,
+  echoed into the ACK) or use `net.Pipe`; and poll the server-side stderr log for the
+  timeout line instead of reading the peer side first (buffered bytes can make a single
+  peer `Read` succeed even as the connection closes).

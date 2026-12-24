@@ -85,6 +85,9 @@ func (rd *Reader) ReadMessage() ([]byte, error) {
 			// A lone 0x1C is data; keep it and continue.
 			msg = append(msg, endBlock)
 			sawEnd = false
+			if len(msg) > limit {
+				return nil, ErrFrameTooLarge
+			}
 		}
 		if b == endBlock {
 			sawEnd = true

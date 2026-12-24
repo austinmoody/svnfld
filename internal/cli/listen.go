@@ -9,15 +9,23 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/mllp"
 )
 
+// maxDiagnosticsPerMessage caps how many parse diagnostics of one message are
+// printed to stderr; the rest are summarized in a single count line.
+const maxDiagnosticsPerMessage = 20
+
 // listenFlags holds the listen subcommand's options.
 type listenFlags struct {
-	out string
-	tls tlsFlags
+	out            string
+	maxConnections int
+	maxFrameSize   int
+	readTimeout    time.Duration
+	tls            tlsFlags
 }
 
 // runListen accepts MLLP connections, acknowledges every message AA, and
@@ -28,6 +36,9 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 	fs.SetOutput(stderr)
 	fs.Usage = func() { usage(stderr) }
 	fs.StringVar(&fl.out, "out", "", "write one file per message into `DIR`")
+	fs.IntVar(&fl.maxConnections, "max-connections", 16, "refuse connections beyond `N` (>= 1)")
+	fs.IntVar(&fl.maxFrameSize, "max-frame-size", 8388608, "close a connection whose frame exceeds `BYTES` (>= 1)")
+	fs.DurationVar(&fl.readTimeout, "read-timeout", 0, "close a connection that takes longer than `D` to send one frame (0 = no limit)")
 	fl.tls.register(fs, false)
 
 	if err := fs.Parse(interleave(args, fs)); err != nil {
@@ -43,6 +54,15 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 	if err == nil && fl.tls.enabled && fl.tls.cert == "" {
 		err = errors.New("--tls requires --cert and --key")
 	}
+	if err == nil && fl.maxConnections < 1 {
+		err = fmt.Errorf("--max-connections must be at least 1, got %d", fl.maxConnections)
+	}
+	if err == nil && fl.maxFrameSize < 1 {
+		err = fmt.Errorf("--max-frame-size must be at least 1, got %d", fl.maxFrameSize)
+	}
+	if err == nil && fl.readTimeout < 0 {
+		err = fmt.Errorf("--read-timeout must not be negative, got %s", fl.readTimeout)
+	}
 	if err == nil && fl.out != "" {
 		err = prepareOutDir(fl.out)
 	}
@@ -51,16 +71,30 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 		return ExitUsage
 	}
 
-	var mu sync.Mutex // serializes stdout/stderr across connections
+	// Two locks (D8): stdout carries only messages, stderr carries
+	// diagnostics, errors, and the listener's ErrorLog. A stdout pipe
+	// that nobody reads must not stop a stderr line, because a blocked
+	// ErrorLog would stop the accept loop.
+	var outMu sync.Mutex // serializes stdout message writes
+	var errMu sync.Mutex // serializes stderr writes
 	// sink stores the message and reports whether it landed. The
 	// acknowledgement depends on the answer: a peer must never get AA for
 	// a message that was not durably written.
 	sink := func(m *hl7.Message) error {
-		mu.Lock()
-		defer mu.Unlock()
-		for _, d := range m.Diagnostics {
+		errMu.Lock()
+		// A hostile frame can carry millions of diagnostics; print the first
+		// few and a count of the rest so one frame cannot flood stderr (and
+		// hold errMu — and with MaxActive the only processing slot) for long.
+		for i, d := range m.Diagnostics {
+			if i >= maxDiagnosticsPerMessage {
+				_, _ = fmt.Fprintf(stderr, "... and %d more diagnostic(s)\n", len(m.Diagnostics)-maxDiagnosticsPerMessage)
+				break
+			}
 			_, _ = fmt.Fprintf(stderr, "%s\n", d)
 		}
+		errMu.Unlock()
+		outMu.Lock()
+		defer outMu.Unlock()
 		if fl.out == "" {
 			if _, err := stdout.Write(m.Source); err != nil {
 				return err
@@ -72,10 +106,10 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 	}
 	handler := func(m *hl7.Message) *hl7.Message {
 		if err := sink(m); err != nil {
-			mu.Lock()
+			errMu.Lock()
 			_, _ = fmt.Fprintf(stderr, "svnfld: %v\n", err)
-			mu.Unlock()
-			return hl7.Parse(mllp.BuildACK(m, mllp.AE, "svnfld could not store the message: "+err.Error()))
+			errMu.Unlock()
+			return hl7.Parse(mllp.BuildACK(m, mllp.AE, "svnfld could not store the message"))
 		}
 		return hl7.Parse(mllp.BuildACK(m, mllp.AA, ""))
 	}
@@ -89,7 +123,15 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 		}
 		return ExitTransport
 	}
-	l.ErrorLog = lockedWriter{w: stderr, mu: &mu}
+	l.ErrorLog = lockedWriter{w: stderr, mu: &errMu}
+	l.MaxConns = fl.maxConnections
+	l.MaxFrameSize = fl.maxFrameSize
+	l.ReadTimeout = fl.readTimeout
+	l.MaxActive = 1 // messages are parsed and written one at a time
+	l.WriteTimeout = 30 * time.Second
+	if opts.listenWriteTimeout > 0 {
+		l.WriteTimeout = opts.listenWriteTimeout // tests use a short timeout
+	}
 	if opts.listenReady != nil {
 		opts.listenReady(l.Addr())
 	}

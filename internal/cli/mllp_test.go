@@ -341,12 +341,17 @@ func TestListenWriteFailureIsAE(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if r.Class != mllp.Errored || r.Code != mllp.AE || !strings.Contains(r.Text, "could not store") {
-		t.Errorf("expected AE for a failed write, got %+v", r)
+	if r.Class != mllp.Errored || r.Code != mllp.AE {
+		t.Fatalf("expected AE for a failed write, got %+v", r)
+	}
+	// MSA-3 is exactly the fixed text — it must not name the cause or the path.
+	if r.Text != "svnfld could not store the message" {
+		t.Errorf("MSA-3 = %q, want exactly %q", r.Text, "svnfld could not store the message")
 	}
 	l.stop(t)
-	if !strings.Contains(l.stderr.String(), "writing message") {
-		t.Errorf("stderr = %q", l.stderr.String())
+	// The cause, including the path, stays on stderr only.
+	if !strings.Contains(l.stderr.String(), "writing message") || !strings.Contains(l.stderr.String(), dir) {
+		t.Errorf("stderr should have the OS error with the path %q: %q", dir, l.stderr.String())
 	}
 	if n := dirNames(t, dir); len(n) != 0 {
 		t.Errorf("unexpected files %v", n)
@@ -362,6 +367,10 @@ func TestListenUsageErrors(t *testing.T) {
 		{name: "tls without cert", args: []string{"listen", ":0", "--tls"}, noStdin: true, wantErrHas: []string{"--cert and --key"}, wantExit: ExitUsage},
 		{name: "ca without tls", args: []string{"listen", ":0", "--ca", "x.pem"}, noStdin: true, wantErrHas: []string{"--ca requires --tls"}, wantExit: ExitUsage},
 		{name: "unwritable out", args: []string{"listen", ":0", "--out", filepath.Join(unwritable, "sub")}, noStdin: true, wantErrHas: []string{"--out"}, wantExit: ExitUsage},
+		{name: "max-connections zero", args: []string{"listen", ":0", "--max-connections", "0"}, noStdin: true, wantErrHas: []string{"--max-connections"}, wantExit: ExitUsage},
+		{name: "max-connections negative", args: []string{"listen", ":0", "--max-connections", "-3"}, noStdin: true, wantErrHas: []string{"--max-connections"}, wantExit: ExitUsage},
+		{name: "max-frame-size zero", args: []string{"listen", ":0", "--max-frame-size", "0"}, noStdin: true, wantErrHas: []string{"--max-frame-size"}, wantExit: ExitUsage},
+		{name: "read-timeout negative", args: []string{"listen", ":0", "--read-timeout", "-1s"}, noStdin: true, wantErrHas: []string{"--read-timeout"}, wantExit: ExitUsage},
 		{name: "unknown flag", args: []string{"listen", ":0", "--frobnicate"}, noStdin: true, wantErrHas: []string{"frobnicate"}, wantExit: ExitUsage},
 		{name: "help", args: []string{"listen", "-h"}, noStdin: true, wantErrHas: []string{"usage:"}, wantExit: ExitOK},
 	})
@@ -404,12 +413,21 @@ func (l *lockedBuffer) String() string {
 
 func startListen(t *testing.T, extra ...string) *listener {
 	t.Helper()
+	return startListenOpts(t, Options{}, extra...)
+}
+
+func startListenOpts(t *testing.T, base Options, extra ...string) *listener {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
+	if base.Context == nil {
+		base.Context = ctx
+	}
 	ready := make(chan net.Addr, 1)
 	l := &listener{cancel: cancel, done: make(chan int, 1), stdout: &lockedBuffer{}, stderr: &lockedBuffer{}}
 	args := append([]string{"listen", "127.0.0.1:0"}, extra...)
+	base.listenReady = func(a net.Addr) { ready <- a }
 	go func() {
-		l.done <- Run(args, failReader{t}, l.stdout, l.stderr, Options{Context: ctx, listenReady: func(a net.Addr) { ready <- a }})
+		l.done <- Run(args, failReader{t}, l.stdout, l.stderr, base)
 	}()
 	select {
 	case a := <-ready:
@@ -672,5 +690,277 @@ func TestPlaceExclusive(t *testing.T) {
 	}
 	if err := placeExclusive(src, target); !errors.Is(err, os.ErrExist) {
 		t.Errorf("second placement should refuse to overwrite, got %v", err)
+	}
+}
+
+// blockingBuffer blocks every Write until release is closed (D8 test).
+type blockingBuffer struct {
+	release chan struct{}
+	mu      sync.Mutex
+	b       bytes.Buffer
+}
+
+func (b *blockingBuffer) Write(p []byte) (int, error) {
+	<-b.release
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *blockingBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+// TestListenStderrNotBlockedByStdout verifies design D8: when stdout blocks,
+// a listener error line still reaches stderr, because stderr has its own lock.
+func TestListenStderrNotBlockedByStdout(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	stdout := &blockingBuffer{release: make(chan struct{})}
+	stderr := &lockedBuffer{}
+	done := make(chan int, 1)
+	go func() {
+		done <- Run([]string{"listen", "127.0.0.1:0"}, failReader{t}, stdout, stderr, Options{
+			Context:     ctx,
+			listenReady: func(a net.Addr) { ready <- a },
+		})
+	}()
+	var addr string
+	select {
+	case a := <-ready:
+		addr = a.String()
+	case <-time.After(2 * time.Second):
+		t.Fatal("listen did not bind")
+	}
+
+	// Peer 1 sends a valid message; the handler blocks writing to stdout.
+	go func() {
+		_, _ = mllp.Send(context.Background(), mllp.Client{Addr: addr, Timeout: 2 * time.Second}, fixture(t, "vxu_v04.hl7"))
+	}()
+	// Give the handler time to block on stdout.
+	time.Sleep(300 * time.Millisecond)
+
+	// Peer 2 sends a truncated frame (0x0B but no end) and closes; the
+	// listener logs to ErrorLog (stderr). The line must appear despite
+	// stdout blocking.
+	raw, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = raw.Write([]byte{0x0b, 'M', 'S', 'H'})
+	_ = raw.Close()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for !strings.Contains(stderr.String(), "inside a frame") && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !strings.Contains(stderr.String(), "inside a frame") {
+		t.Errorf("stderr log line blocked by stdout: %q", stderr.String())
+	}
+	close(stdout.release)
+	cancel()
+	<-done
+}
+
+// TestListenMaxConnectionsLimit verifies that with --max-connections 1 a second
+// peer is refused while the first is still served.
+func TestListenMaxConnectionsLimit(t *testing.T) {
+	l := startListen(t, "--max-connections", "1")
+	// First peer holds the single slot and is served.
+	r, err := sendTo(t, l.addr, mllp.TLSConfig{}, fixture(t, "vxu_v04.hl7"))
+	if err != nil || r.Class != mllp.Accepted {
+		t.Fatalf("first peer not served: %v %+v", err, r)
+	}
+	// Hold a raw connection open to occupy the slot.
+	c1, err := net.Dial("tcp", l.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c1.Close() }()
+	// Second peer is refused: closed without a reply.
+	raw, err := net.Dial("tcp", l.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	_ = raw.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := raw.Read(make([]byte, 1)); err == nil {
+		t.Error("second connection was not refused")
+	}
+	l.stop(t)
+	if !strings.Contains(l.stderr.String(), "refused") {
+		t.Errorf("refusal not logged: %q", l.stderr.String())
+	}
+}
+
+// TestListenMaxFrameSizeLimit verifies that a frame over --max-frame-size closes
+// the connection, writes nothing, and the listener keeps running.
+func TestListenMaxFrameSizeLimit(t *testing.T) {
+	l := startListen(t, "--max-frame-size", "1024")
+	// Send a frame larger than 1024 bytes.
+	big := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|BIG|P|2.5.1\rPID|" + strings.Repeat("X", 2048) + "\r")
+	raw, err := net.Dial("tcp", l.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if _, err := raw.Write(mllp.Frame(big)); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := raw.Read(make([]byte, 1)); err == nil {
+		t.Error("over-size frame was not closed")
+	}
+	// The listener keeps running: a later peer with a small frame is served.
+	small := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|OK|P|2.5.1\r")
+	if r, err := sendTo(t, l.addr, mllp.TLSConfig{}, small); err != nil || r.Class != mllp.Accepted || r.ControlID != "OK" {
+		t.Errorf("listener not serving after over-size frame: %v %+v", err, r)
+	}
+	// Nothing was written out for the over-size frame; only the good one.
+	l.stop(t)
+	if strings.Count(l.stdout.String(), "MSH|") != 1 || !strings.Contains(l.stdout.String(), "|OK|") {
+		t.Errorf("stdout = %q, want only the later good message", l.stdout.String())
+	}
+	if !strings.Contains(l.stderr.String(), "frame") {
+		t.Errorf("frame-too-large not logged: %q", l.stderr.String())
+	}
+}
+
+// TestListenReadTimeoutLimit verifies that a peer which does not complete a
+// frame within --read-timeout is closed.
+func TestListenReadTimeoutLimit(t *testing.T) {
+	l := startListen(t, "--read-timeout", "200ms")
+	raw, err := net.Dial("tcp", l.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	// Send a partial frame (0x0B but no end) and stay silent.
+	if _, err := raw.Write([]byte{0x0b, 'M', 'S', 'H'}); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if _, err := raw.Read(make([]byte, 1)); err == nil {
+		t.Error("idle partial frame was not closed after --read-timeout")
+	}
+	l.stop(t)
+}
+
+// TestListenWriteTimeoutDropsNonReadingPeer verifies that a peer which never
+// reads its acknowledgement is dropped after the write timeout (here shortened
+// via the unexported option), and that other peers are still served. The peer
+// sends one frame with a 16 MiB MSH-3, so the echoed ACK is ~16 MiB and its
+// write blocks on any platform's kernel buffer — no reliance on flooding small
+// frames, which is CPU-bound and buffer-dependent under -race on CI.
+func TestListenWriteTimeoutDropsNonReadingPeer(t *testing.T) {
+	l := startListenOpts(t, Options{listenWriteTimeout: 200 * time.Millisecond}, "--max-frame-size", "33554432")
+	// Peer that sends but never reads.
+	raw, err := net.Dial("tcp", l.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	if tc, ok := raw.(*net.TCPConn); ok {
+		_ = tc.SetReadBuffer(4096)
+	}
+	big := []byte("MSH|^~\\&|" + strings.Repeat("X", 16<<20) + "|B|C|D|20240101||ADT^A01|W|P|2.5.1\r")
+	if _, err := raw.Write(mllp.Frame(big)); err != nil {
+		t.Fatal(err)
+	}
+	// The listener writes the message out, then blocks writing the ~16 MiB
+	// ACK; the 200 ms write deadline fires, the server logs it and closes the
+	// conn. Poll stderr for the server-side log — reading the peer first
+	// would race it, and the post-close read result (EOF vs reset vs timeout)
+	// is platform-dependent, so the log is the authoritative signal.
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(l.stderr.String(), "writing reply") {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(l.stderr.String(), "writing reply") {
+		t.Fatalf("write timeout not logged: %q", l.stderr.String())
+	}
+	// Another peer is still served.
+	small := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|OK|P|2.5.1\r")
+	if r, err := sendTo(t, l.addr, mllp.TLSConfig{}, small); err != nil || r.Class != mllp.Accepted || r.ControlID != "OK" {
+		t.Errorf("other peer not served after write-timeout drop: %v %+v", err, r)
+	}
+	l.stop(t)
+}
+
+// TestListenDiagnosticsCapped verifies that one message with many parse
+// diagnostics does not flood stderr: the first maxDiagnosticsPerMessage are
+// printed, then a single count line.
+func TestListenDiagnosticsCapped(t *testing.T) {
+	l := startListen(t)
+	flood := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|CAP|P|2.5.1\r" + strings.Repeat("A\r", 1000))
+	if _, err := sendTo(t, l.addr, mllp.TLSConfig{}, flood); err != nil {
+		t.Fatal(err)
+	}
+	l.stop(t)
+	out := l.stderr.String()
+	if !strings.Contains(out, "more diagnostic") {
+		t.Errorf("stderr missing the count summary: %q", out)
+	}
+	// Count diagnostic lines: want maxDiagnosticsPerMessage + 1 summary.
+	lines := strings.Count(out, "\n")
+	if lines > maxDiagnosticsPerMessage+1 {
+		t.Errorf("stderr has %d lines, want at most %d: %q", lines, maxDiagnosticsPerMessage+1, out)
+	}
+	if strings.Count(l.stdout.String(), "MSH|") != 1 {
+		t.Errorf("message not written: %q", l.stdout.String())
+	}
+}
+
+// TestListenInterruptWhileMessagesWait verifies that when listen is interrupted
+// while complete messages wait their turn, every one of them is still written
+// in full and the exit status is 0.
+func TestListenInterruptWhileMessagesWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	stdout := &blockingBuffer{release: make(chan struct{})}
+	stderr := &lockedBuffer{}
+	done := make(chan int, 1)
+	go func() {
+		done <- Run([]string{"listen", "127.0.0.1:0"}, failReader{t}, stdout, stderr, Options{
+			Context:     ctx,
+			listenReady: func(a net.Addr) { ready <- a },
+		})
+	}()
+	var addr string
+	select {
+	case a := <-ready:
+		addr = a.String()
+	case <-time.After(2 * time.Second):
+		t.Fatal("listen did not bind")
+	}
+
+	vxu := fixture(t, "vxu_v04.hl7")
+	// Three peers each send a complete message.
+	for i := 0; i < 3; i++ {
+		go func() {
+			_, _ = mllp.Send(context.Background(), mllp.Client{Addr: addr, Timeout: 5 * time.Second}, vxu)
+		}()
+	}
+	// Let the first handler block on stdout (MaxActive=1 holds the other two
+	// frames waiting on the semaphore).
+	time.Sleep(500 * time.Millisecond)
+	// Interrupt while the other messages wait.
+	cancel()
+	// Release stdout so the queued messages can be written.
+	close(stdout.release)
+	select {
+	case code := <-done:
+		if code != ExitOK {
+			t.Errorf("exit %d, want 0", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("listen did not exit after interrupt")
+	}
+	if n := strings.Count(stdout.String(), "MSH|"); n != 3 {
+		t.Errorf("stdout has %d messages, want all 3 written: %q", n, stdout.String())
 	}
 }
