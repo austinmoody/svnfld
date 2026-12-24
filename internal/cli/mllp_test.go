@@ -850,12 +850,14 @@ func TestListenReadTimeoutLimit(t *testing.T) {
 }
 
 // TestListenWriteTimeoutDropsNonReadingPeer verifies that a peer which never
-// reads its acknowledgements is dropped after the write timeout (here shortened
-// via the unexported option), and that other peers are still served.
+// reads its acknowledgement is dropped after the write timeout (here shortened
+// via the unexported option), and that other peers are still served. The peer
+// sends one frame with a 16 MiB MSH-3, so the echoed ACK is ~16 MiB and its
+// write blocks on any platform's kernel buffer — no reliance on flooding small
+// frames, which is CPU-bound and buffer-dependent under -race on CI.
 func TestListenWriteTimeoutDropsNonReadingPeer(t *testing.T) {
-	l := startListenOpts(t, Options{listenWriteTimeout: 200 * time.Millisecond})
-	// Peer that floods frames but never reads the ACKs, with a tiny receive
-	// buffer so the TCP window closes quickly.
+	l := startListenOpts(t, Options{listenWriteTimeout: 200 * time.Millisecond}, "--max-frame-size", "33554432")
+	// Peer that sends but never reads.
 	raw, err := net.Dial("tcp", l.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -864,27 +866,37 @@ func TestListenWriteTimeoutDropsNonReadingPeer(t *testing.T) {
 	if tc, ok := raw.(*net.TCPConn); ok {
 		_ = tc.SetReadBuffer(4096)
 	}
-	_ = raw.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	frame := mllp.Frame([]byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|W|P|2.5.1\r"))
-	dropped := false
-	for i := 0; i < 200000; i++ {
-		if _, err := raw.Write(frame); err != nil {
-			dropped = true
-			break
-		}
+	big := []byte("MSH|^~\\&|" + strings.Repeat("X", 16<<20) + "|B|C|D|20240101||ADT^A01|W|P|2.5.1\r")
+	if _, err := raw.Write(mllp.Frame(big)); err != nil {
+		t.Fatal(err)
 	}
-	if !dropped {
-		t.Error("non-reading peer was never dropped by the write timeout")
+	// The listener writes the message out, then blocks writing the ~16 MiB
+	// ACK; the 200 ms write deadline fires and the server closes the conn.
+	// Poll stderr for the server-side log — reading first would race it.
+	deadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(deadline) && !strings.Contains(l.stderr.String(), "writing reply") {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(l.stderr.String(), "writing reply") {
+		t.Fatalf("write timeout not logged: %q", l.stderr.String())
+	}
+	// The dropped peer's connection is dead: drain the buffered ACK bytes;
+	// the server's close delivers a FIN, so the final read returns io.EOF.
+	_ = raw.SetReadDeadline(time.Now().Add(3 * time.Second))
+	buf := make([]byte, 1<<20)
+	var rerr error
+	for rerr == nil {
+		_, rerr = raw.Read(buf)
+	}
+	if !errors.Is(rerr, io.EOF) {
+		t.Errorf("dropped peer's read ended with %v, want io.EOF (server closed)", rerr)
 	}
 	// Another peer is still served.
-	r, err := sendTo(t, l.addr, mllp.TLSConfig{}, fixture(t, "vxu_v04.hl7"))
-	if err != nil || r.Class != mllp.Accepted {
+	small := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|OK|P|2.5.1\r")
+	if r, err := sendTo(t, l.addr, mllp.TLSConfig{}, small); err != nil || r.Class != mllp.Accepted || r.ControlID != "OK" {
 		t.Errorf("other peer not served after write-timeout drop: %v %+v", err, r)
 	}
 	l.stop(t)
-	if !strings.Contains(l.stderr.String(), "writing reply") {
-		t.Errorf("write timeout not logged: %q", l.stderr.String())
-	}
 }
 
 // TestListenDiagnosticsCapped verifies that one message with many parse

@@ -239,7 +239,10 @@ func TestServeAcceptPeriodLoggedAfterWindowFrees(t *testing.T) {
 	}
 	_ = l.Close()
 	select {
-	case <-served:
+	case err := <-served:
+		if err != nil {
+			t.Errorf("Serve returned %v", err)
+		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("Serve did not return")
 	}
@@ -299,7 +302,9 @@ func TestServeAcceptFailurePeriodRateLimited(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	_ = l.Close()
-	<-served
+	if err := <-served; err != nil {
+		t.Errorf("Serve returned %v", err)
+	}
 
 	out := log.String()
 	// At most one period (start+end = 2 lines about accept) in 10s.
@@ -687,5 +692,7 @@ func TestWriteTimeoutPeerNeverReads(t *testing.T) {
 	}
 
 	_ = l.Close()
-	<-served
+	if err := <-served; err != nil {
+		t.Errorf("Serve returned %v", err)
+	}
 }
