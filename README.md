@@ -94,7 +94,15 @@ fields, or repetitions is not supported yet.
 **Saving** writes back to the opened file when that file holds exactly one unframed message
 and has not changed on disk since it was opened. Otherwise — stdin, a batch or MLLP-framed
 file, an acknowledgement — `w` asks for a path, so a file the viewer cannot rewrite
-faithfully is never overwritten.
+faithfully is never overwritten. A save replaces the whole file: it writes a temporary file
+in the same directory and renames it over the target, so a failed or interrupted save leaves
+the previous bytes intact and never a partial file or a leftover temporary file. Saving
+through a symbolic link replaces the file the link points to and keeps the link. An existing
+file keeps its owner, group, and permission bits; a file a save creates is readable and
+writable by its owner only (mode 0600). When the replacement fails — the directory does not
+permit a new file, the disk is full, the owner or group cannot be kept — `w` opens the path
+prompt with the reason, so the edits can be saved elsewhere. A save breaks hard links to the
+file: the other links keep the old bytes.
 
 **Sending** delivers the message as it stands, unsaved edits included, over plain TCP (for
 TLS use the `send` subcommand). The target is remembered for the session only. The reply
