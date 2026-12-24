@@ -127,6 +127,9 @@ func TestWriteFileAtomic(t *testing.T) {
 		if !strings.Contains(err.Error(), link) {
 			t.Errorf("error %q does not name the path as given %q", err, link)
 		}
+		if strings.Contains(err.Error(), missing) {
+			t.Errorf("error %q exposes the resolved target %q", err, missing)
+		}
 		if _, serr := os.Stat(missing); !os.IsNotExist(serr) {
 			t.Errorf("the missing target was created: %v", serr)
 		}
@@ -222,6 +225,9 @@ func TestWriteFileAtomicHookFailures(t *testing.T) {
 		if !strings.Contains(err.Error(), path) {
 			t.Errorf("error %q does not name the path as given %q", err, path)
 		}
+		if strings.Contains(err.Error(), ".svnfld-") {
+			t.Errorf("error %q exposes the temporary file name", err)
+		}
 		if got := readFile(t, path); !bytes.Equal(got, old) {
 			t.Errorf("content = %q, want the unchanged %q", got, old)
 		}
@@ -257,5 +263,40 @@ func TestWriteFileAtomicHookFailures(t *testing.T) {
 		dir, path := setup(t)
 		swapHook(t, &chownHook, func(_ *os.File, _ os.FileInfo) error { return fail })
 		check(t, dir, path, writeFileAtomic(path, data))
+	})
+
+	t.Run("rename fails through a symlink and names the link", func(t *testing.T) {
+		dirA := t.TempDir()
+		dirB := t.TempDir()
+		realFile := filepath.Join(dirB, "real.hl7")
+		if err := os.WriteFile(realFile, old, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		link := filepath.Join(dirA, "link.hl7")
+		if err := os.Symlink(realFile, link); err != nil {
+			t.Fatal(err)
+		}
+		swapHook(t, &renameHook, func(_, _ string) error { return fail })
+		err := writeFileAtomic(link, data)
+		if err == nil {
+			t.Fatal("no error with an injected rename failure")
+		}
+		if !strings.Contains(err.Error(), link) {
+			t.Errorf("error %q does not name the path as given %q", err, link)
+		}
+		if strings.Contains(err.Error(), realFile) {
+			t.Errorf("error %q exposes the resolved path %q", err, realFile)
+		}
+		if strings.Contains(err.Error(), ".svnfld-") {
+			t.Errorf("error %q exposes the temporary file name", err)
+		}
+		if got := readFile(t, realFile); !bytes.Equal(got, old) {
+			t.Errorf("target content = %q, want the unchanged %q", got, old)
+		}
+		for _, dir := range []string{dirA, dirB} {
+			if left := tempLeftovers(t, dir); len(left) > 0 {
+				t.Errorf("temporary files left in %s: %v", dir, left)
+			}
+		}
 	})
 }

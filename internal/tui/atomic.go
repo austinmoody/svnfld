@@ -44,6 +44,22 @@ type replaceError struct {
 func (e *replaceError) Error() string { return e.path + ": " + e.op + ": " + e.err.Error() }
 func (e *replaceError) Unwrap() error { return e.err }
 
+// innerErr unwraps *os.PathError and *os.LinkError to their inner Err, so an
+// error message never exposes the temporary file or the resolved path — the
+// error names the path as the user gave it.
+func innerErr(err error) error {
+	for {
+		switch e := err.(type) {
+		case *os.PathError:
+			err = e.Err
+		case *os.LinkError:
+			err = e.Err
+		default:
+			return err
+		}
+	}
+}
+
 // writeFileAtomic replaces the file at path with data whole: afterwards the
 // target holds either its previous bytes or all of data, never a mix, also
 // when the write fails partway or the process stops. A path that names an
@@ -57,10 +73,13 @@ func writeFileAtomic(path string, data []byte) error {
 	// when it is resolved.
 	if fi, err := os.Stat(path); err == nil {
 		if !fi.Mode().IsRegular() {
-			return os.WriteFile(path, data, 0o600)
+			if werr := os.WriteFile(path, data, 0o600); werr != nil {
+				return fmt.Errorf("%s: %w", path, innerErr(werr))
+			}
+			return nil
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", path, innerErr(err))
 	}
 	// 2. Resolve symbolic links, so the replacement lands on the file the
 	// link points to and the temporary file sits on the same file system.
@@ -69,12 +88,12 @@ func writeFileAtomic(path string, data []byte) error {
 		if lfi.Mode()&os.ModeSymlink != 0 {
 			resolved, rerr := filepath.EvalSymlinks(path)
 			if rerr != nil {
-				return fmt.Errorf("%s: %w", path, rerr) // a link whose target does not exist
+				return fmt.Errorf("%s: %w", path, innerErr(rerr)) // a link whose target does not exist
 			}
 			target = resolved
 		}
 	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", path, innerErr(err))
 	}
 	// 3. A rename needs only a writable directory, so prove the target
 	// itself is writable before building the replacement; a read-only file
@@ -85,48 +104,51 @@ func writeFileAtomic(path string, data []byte) error {
 		tfi = fi
 		f, oerr := os.OpenFile(target, os.O_WRONLY, 0)
 		if oerr != nil {
-			return fmt.Errorf("%s: %w", path, oerr)
+			return fmt.Errorf("%s: %w", path, innerErr(oerr))
 		}
 		_ = f.Close()
 	case os.IsNotExist(err):
 		// A new file: nothing to check.
 	default:
-		return fmt.Errorf("%s: %w", path, err)
+		return fmt.Errorf("%s: %w", path, innerErr(err))
 	}
 	// 4. Build the replacement in a temporary file next to the target.
 	tmp, err := os.CreateTemp(filepath.Dir(target), ".svnfld-*")
 	if err != nil {
-		return &replaceError{path, "create temporary file", err}
+		return &replaceError{path, "create temporary file", innerErr(err)}
 	}
 	renamed := false
 	defer func() {
 		if !renamed {
+			// Close before removing: the descriptor must not leak, and
+			// Windows refuses to remove an open file.
+			_ = tmp.Close()
 			_ = os.Remove(tmp.Name())
 		}
 	}()
 	if err := writeHook(tmp, data); err != nil {
-		return &replaceError{path, "write", err}
+		return &replaceError{path, "write", innerErr(err)}
 	}
 	if tfi != nil {
 		// Owner and group come before the mode, so a different group never
 		// gains access through it.
 		if err := chownHook(tmp, tfi); err != nil {
-			return &replaceError{path, "set owner or group", err}
+			return &replaceError{path, "set owner or group", innerErr(err)}
 		}
 		if err := tmp.Chmod(tfi.Mode().Perm()); err != nil {
-			return &replaceError{path, "set permissions", err}
+			return &replaceError{path, "set permissions", innerErr(err)}
 		}
 	}
 	// A new file needs no mode step: os.CreateTemp already made it 0600.
 	if err := syncHook(tmp); err != nil {
-		return &replaceError{path, "sync", err}
+		return &replaceError{path, "sync", innerErr(err)}
 	}
 	if err := tmp.Close(); err != nil {
-		return &replaceError{path, "close", err}
+		return &replaceError{path, "close", innerErr(err)}
 	}
 	// 5. Rename it over the target.
 	if err := renameHook(tmp.Name(), target); err != nil {
-		return &replaceError{path, "rename", err}
+		return &replaceError{path, "rename", innerErr(err)}
 	}
 	renamed = true
 	return nil
