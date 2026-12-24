@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"sync"
@@ -349,6 +350,45 @@ func TestListenerTLS(t *testing.T) {
 			t.Fatalf("with client cert: err=%v", err)
 		}
 	})
+}
+
+// TestListenerACKIsExactlyOneFrame sends the control ID from the spec's
+// first scenario — escaped 0x1C, CR, and 0x0B in MSH-10 — and reads the
+// connection directly (Conn.Send reads only one frame) until a deadline,
+// asserting the listener wrote exactly one reply frame.
+func TestListenerACKIsExactlyOneFrame(t *testing.T) {
+	l, _ := startListener(t, TLSConfig{}, ackHandler)
+	raw, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = raw.Close() }()
+	id := `X\X1C\\X0D\\X0B\MSH\X0D\ZZZ`
+	if _, err := raw.Write(Frame(msgWithID(id))); err != nil {
+		t.Fatal(err)
+	}
+	_ = raw.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	var buf bytes.Buffer
+	_, _ = io.Copy(&buf, raw) // read until the deadline
+	rd := NewReader(bytes.NewReader(buf.Bytes()))
+	var frames [][]byte
+	for {
+		frame, err := rd.ReadMessage()
+		if err != nil {
+			break
+		}
+		frames = append(frames, bytes.Clone(frame))
+	}
+	if len(frames) != 1 {
+		t.Fatalf("listener replied with %d frames, want exactly 1: %q", len(frames), buf.Bytes())
+	}
+	ack := hl7.Parse(frames[0])
+	if len(ack.Segments) != 2 {
+		t.Errorf("ACK has %d segments, want 2: %q", len(ack.Segments), frames[0])
+	}
+	if got, want := value(ack, "MSA-2"), "X\x1c\r\x0bMSH\rZZZ"; got != want {
+		t.Errorf("MSA-2 = %q, want the received control ID %q", got, want)
+	}
 }
 
 // TestLibraryRoundTrip is the whole library end to end over every fixture.
