@@ -3,9 +3,11 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/austinmoody/svnfld/hl7"
 )
@@ -46,12 +48,17 @@ func Key(leaf hl7.Match) string {
 // writeJSON emits the flat JSON form of each message and returns the number
 // of leaves emitted across all messages. With a path, only leaves inside the
 // path's matches are emitted. One message is a bare object; more are an
-// array, or one object per line with ndjson.
-func writeJSON(w io.Writer, messages []*hl7.Message, path hl7.Path, scoped, raw, ndjson bool) int {
+// array, or one object per line with ndjson. When terminal is set, DEL and C1
+// control characters in keys and values are written as JSON \u escapes; in a
+// pipe the object bytes are written exactly.
+func writeJSON(w io.Writer, messages []*hl7.Message, path hl7.Path, scoped, raw, ndjson, terminal bool) int {
 	total := 0
 	objects := make([][]byte, len(messages))
 	for i, m := range messages {
 		obj, n := renderObject(m, path, scoped, raw)
+		if terminal {
+			obj = escapeJSONControl(obj)
+		}
 		objects[i] = obj
 		total += n
 	}
@@ -144,4 +151,27 @@ func appendQuoted(b []byte, s string) []byte {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(s)
 	return append(b, bytes.TrimRight(buf.Bytes(), "\n")...)
+}
+
+// escapeJSONControl rewrites DEL and C1 control characters in a JSON object
+// as \u escapes, so a terminal cannot obey them. encoding/json already escapes
+// C0 characters and replaces invalid UTF-8; DEL and C1 pass through, and they
+// can appear only inside string literals, so a rune-wise walk of the object is
+// exact. The result is still valid JSON and decodes to the same keys and
+// values.
+func escapeJSONControl(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); {
+		r, size := utf8.DecodeRune(b[i:])
+		switch {
+		case r == 0x7f:
+			out = append(out, `\u007f`...)
+		case r >= 0x80 && r < 0xa0:
+			out = append(out, []byte(fmt.Sprintf(`\u%04x`, r))...)
+		default:
+			out = append(out, b[i:i+size]...)
+		}
+		i += size
+	}
+	return out
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"github.com/austinmoody/svnfld/hl7"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // focus is which part of the screen receives keys.
@@ -459,7 +460,7 @@ func (m Model) treeRow(d *document, r row, pathWidth, w int) string {
 	} else if in.elemOK {
 		meta = in.name + " " + in.dataType
 	}
-	value := visible([]byte(tr.value(r.node)))
+	value := termtext.Value([]byte(tr.value(r.node)))
 	var line string
 	switch {
 	case n.virtual:
@@ -585,7 +586,7 @@ func (m Model) diagnosticsText() string {
 		where := "—"
 		if diag.Span != nil {
 			if hit, ok := d.msg.HitAt(diag.Span.Start); ok {
-				where = visible([]byte(d.msg.PathOf(hit).String()))
+				where = termtext.Value([]byte(d.msg.PathOf(hit).String()))
 			}
 		}
 		fmt.Fprintf(&sb, "%-12s %-24s %s\n", where, diag.Kind, diag.Message)

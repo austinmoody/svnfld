@@ -7,6 +7,7 @@ import (
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/mllp"
 	"github.com/austinmoody/svnfld/hl7/spec"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // versionLabel renders the effective version and how it was chosen, in the
@@ -14,7 +15,7 @@ import (
 func versionLabel(det spec.Detection, override string) string {
 	// Declared is message content; it must not carry control bytes to the
 	// terminal.
-	declared := visible([]byte(det.Declared))
+	declared := termtext.Value([]byte(det.Declared))
 	if override != "" {
 		if declared == "" {
 			return override + " (override, none declared)"
@@ -50,7 +51,7 @@ func messageType(msg *hl7.Message) string {
 		if len(m) == 0 {
 			return ""
 		}
-		return visible([]byte(msg.Value(m[0].Span)))
+		return termtext.Value([]byte(msg.Value(m[0].Span)))
 	}
 	typ := value("MSH-9.1")
 	if typ == "" {
@@ -98,7 +99,7 @@ func ackLabel(r mllp.Result) string {
 		return "ACK unclassifiable"
 	}
 	// The code is message content and must not carry control bytes.
-	return "ACK " + r.Class.String() + " (" + visible([]byte(r.Code)) + ")"
+	return "ACK " + r.Class.String() + " (" + termtext.Value([]byte(r.Code)) + ")"
 }
 
 func plural(n int, noun string) string {

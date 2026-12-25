@@ -6,6 +6,7 @@ import (
 
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/spec"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // detailLine is one label/value pair of the detail pane.
@@ -27,8 +28,8 @@ func detailLines(tr *tree, layer spec.Layer, i int) []detailLine {
 		return segmentLines(tr, layer, i, segID, in)
 	}
 	var lines []detailLine
-	lines = append(lines, detailLine{"Segment", visible([]byte(segID)) + " — " + in.segmentLabel()})
-	fieldPath := visible([]byte(tr.msg.PathOf(hl7.Hit{Segment: n.pos.Segment, Field: n.pos.Field}).String()))
+	lines = append(lines, detailLine{"Segment", termtext.Value([]byte(segID)) + " — " + in.segmentLabel()})
+	fieldPath := termtext.Value([]byte(tr.msg.PathOf(hl7.Hit{Segment: n.pos.Segment, Field: n.pos.Field}).String()))
 	if in.fieldOK {
 		lines = append(lines, detailLine{"Field", fmt.Sprintf("%s %s (%s)", fieldPath, in.field.Name, in.field.DataType)})
 	} else {
@@ -65,8 +66,8 @@ func detailLines(tr *tree, layer spec.Layer, i int) []detailLine {
 		lines = append(lines, detailLine{"Value", "not present in this message"})
 	} else {
 		lines = append(lines,
-			detailLine{"Decoded", visible([]byte(tr.msg.Value(n.span)))},
-			detailLine{"Raw", visible(tr.msg.Raw(n.span))},
+			detailLine{"Decoded", termtext.Value([]byte(tr.msg.Value(n.span)))},
+			detailLine{"Raw", termtext.Value(tr.msg.Raw(n.span))},
 		)
 		if v := tableValue(layer, in, tr.msg.Value(n.span)); v != "" {
 			lines = append(lines, detailLine{"Meaning", v})
@@ -89,12 +90,12 @@ func segmentLines(tr *tree, layer spec.Layer, i int, segID string, in info) []de
 		present = seg.Fields[len(seg.Fields)-1].Number
 	}
 	lines := []detailLine{
-		{"Segment", visible([]byte(segID)) + " — " + in.segmentLabel()},
+		{"Segment", termtext.Value([]byte(segID)) + " — " + in.segmentLabel()},
 		{"Occurrence", fmt.Sprintf("%d", seg.Occurrence)},
 		{"Fields defined", defined},
 		{"Fields present", fmt.Sprintf("%d", present)},
 		{"Span", fmt.Sprintf("[%d, %d)", n.span.Start, n.span.End)},
-		{"Raw", visible(tr.msg.Raw(n.span))},
+		{"Raw", termtext.Value(tr.msg.Raw(n.span))},
 	}
 	return append(lines, diagnosticLines(tr.msg, n)...)
 }

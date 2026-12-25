@@ -5,6 +5,7 @@ import (
 
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/spec"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // position identifies one element of a message in the convention of
@@ -230,11 +231,11 @@ func (t *tree) addVirtualComponents(parentIdx, repNo int, layer spec.Layer) {
 // node goes through the message's own renderer; a virtual node has no
 // element to render, so it extends its parent's path by one level. The
 // segment identifier is message content — malformed input can put any
-// byte there — so the result is passed through [visible].
+// byte there — so the result is passed through [termtext.Value].
 func (t *tree) pathString(i int) string {
 	n := &t.nodes[i]
 	if !n.virtual {
-		return visible([]byte(t.msg.PathOf(n.pos.hit()).String()))
+		return termtext.Value([]byte(t.msg.PathOf(n.pos.hit()).String()))
 	}
 	parent := t.pathString(n.parent)
 	if n.pos.Component > 0 {
@@ -253,7 +254,7 @@ func (t *tree) value(i int) string {
 }
 
 // segmentID returns the identifier of the segment the node belongs to,
-// verbatim, for dictionary lookup. Render it with [visible].
+// verbatim, for dictionary lookup. Render it with [termtext.Value].
 func (t *tree) segmentID(i int) string {
 	return t.msg.SegmentID(t.msg.Segments[t.nodes[i].pos.Segment-1])
 }
