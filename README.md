@@ -48,6 +48,26 @@ diagnostics present with `--strict`, `4` transport or acknowledgement failure (`
 connection, TLS, timeout, missing/malformed ACK, or any `AE`/`AR`/`CE`/`CR`; `listen`:
 bind failure).
 
+### Terminal output
+
+A message can hold bytes that would control the terminal — escape sequences that clear
+the screen, set the window title, or write the clipboard — and for `listen` the sender
+is a network peer. So when stdout is a terminal, message text written by query mode,
+`--json`, `send`, and `listen` (also with `--raw`) shows every C0, DEL, and C1 control
+character and every invalid UTF-8 byte as a visible escape: `\x1b` for ESC, `\x0d` for CR,
+`\u0085` for a C1 character. `send` and `listen` write each segment on its own line, and
+`--json` writes DEL and C1 as JSON `\u` escapes, so the output is still valid JSON that
+decodes to the same keys and values. Text from a message or a peer on stderr (MSA-3,
+connection and TLS errors, the `listen` error log) is always escaped, terminal or not.
+
+A pipe or a file gets the exact bytes instead, unchanged:
+
+```sh
+svnfld 'PID-5' -f msg.hl7            # on a terminal: control characters shown as escapes
+svnfld 'PID-5' -f msg.hl7 | cat      # in a pipe: the decoded bytes exactly, ESC included
+svnfld listen :2575 --out captured/  # --out files always hold the exact message bytes
+```
+
 ### Viewer
 
 ```sh

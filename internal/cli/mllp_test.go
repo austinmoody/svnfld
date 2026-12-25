@@ -330,7 +330,7 @@ func TestListenWriteFailureIsAE(t *testing.T) {
 		t.Skip("root ignores directory permissions")
 	}
 	dir := t.TempDir()
-	l := startListen(t, "--out", dir)
+	l := startListen(t, false, "--out", dir)
 	// Make the directory unwritable after the listener has proven it
 	// writable, so the per-message write is what fails.
 	if err := os.Chmod(dir, 0o500); err != nil {
@@ -411,9 +411,9 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func startListen(t *testing.T, extra ...string) *listener {
+func startListen(t *testing.T, terminal bool, extra ...string) *listener {
 	t.Helper()
-	return startListenOpts(t, Options{}, extra...)
+	return startListenOpts(t, Options{StdoutIsTerminal: terminal}, extra...)
 }
 
 func startListenOpts(t *testing.T, base Options, extra ...string) *listener {
@@ -475,7 +475,7 @@ func TestListen(t *testing.T) {
 	vxuID := controlID(hl7.Parse(vxu))
 
 	t.Run("stdout mode", func(t *testing.T) {
-		l := startListen(t)
+		l := startListen(t, false)
 		for i := 0; i < 3; i++ {
 			r, err := sendTo(t, l.addr, mllp.TLSConfig{}, vxu)
 			if err != nil || r.Class != mllp.Accepted || r.ControlID != vxuID {
@@ -496,7 +496,7 @@ func TestListen(t *testing.T) {
 
 	t.Run("per-file output", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "cap", "nested")
-		l := startListen(t, "--out", dir)
+		l := startListen(t, false, "--out", dir)
 		for _, id := range []string{"A1", "B2"} {
 			msg := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|" + id + "|P|2.5.1\rPID|1\r")
 			if r, err := sendTo(t, l.addr, mllp.TLSConfig{}, msg); err != nil || r.ControlID != id {
@@ -520,7 +520,7 @@ func TestListen(t *testing.T) {
 	t.Run("duplicate ids in the same instant", func(t *testing.T) {
 		pinClock(t)
 		dir := t.TempDir()
-		l := startListen(t, "--out", dir)
+		l := startListen(t, false, "--out", dir)
 		msg := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|DUP|P|2.5.1\r")
 		for i := 0; i < 3; i++ {
 			if _, err := sendTo(t, l.addr, mllp.TLSConfig{}, msg); err != nil {
@@ -542,7 +542,7 @@ func TestListen(t *testing.T) {
 
 	t.Run("unsafe control id", func(t *testing.T) {
 		dir := t.TempDir()
-		l := startListen(t, "--out", dir)
+		l := startListen(t, false, "--out", dir)
 		msg := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|../x\\F\\y|P|2.5.1\r")
 		if _, err := sendTo(t, l.addr, mllp.TLSConfig{}, msg); err != nil {
 			t.Fatal(err)
@@ -558,7 +558,7 @@ func TestListen(t *testing.T) {
 	})
 
 	t.Run("no MSH is acknowledged and written", func(t *testing.T) {
-		l := startListen(t)
+		l := startListen(t, false)
 		r, err := sendTo(t, l.addr, mllp.TLSConfig{}, []byte("PID|1||123\r"))
 		if err != nil || r.Class != mllp.Accepted || r.ControlID != "" {
 			t.Fatalf("%v %+v", err, r)
@@ -570,7 +570,7 @@ func TestListen(t *testing.T) {
 	})
 
 	t.Run("peer closes mid frame", func(t *testing.T) {
-		l := startListen(t)
+		l := startListen(t, false)
 		raw, err := net.Dial("tcp", l.addr)
 		if err != nil {
 			t.Fatal(err)
@@ -592,7 +592,7 @@ func TestListen(t *testing.T) {
 
 	t.Run("cancel exits 0 with files complete", func(t *testing.T) {
 		dir := t.TempDir()
-		l := startListen(t, "--out", dir)
+		l := startListen(t, false, "--out", dir)
 		for i := 0; i < 2; i++ {
 			if _, err := sendTo(t, l.addr, mllp.TLSConfig{}, vxu); err != nil {
 				t.Fatal(err)
@@ -620,7 +620,7 @@ func TestListenTLS(t *testing.T) {
 	vxu := fixture(t, "vxu_v04.hl7")
 
 	t.Run("round trip", func(t *testing.T) {
-		l := startListen(t, "--tls", "--cert", srv.Cert, "--key", srv.Key)
+		l := startListen(t, false, "--tls", "--cert", srv.Cert, "--key", srv.Key)
 		r, err := sendTo(t, l.addr, mllp.TLSConfig{Enabled: true, CAFile: srv.CA}, vxu)
 		if err != nil || r.Class != mllp.Accepted {
 			t.Fatalf("%v %+v", err, r)
@@ -631,7 +631,7 @@ func TestListenTLS(t *testing.T) {
 		}
 	})
 	t.Run("client cert enforced", func(t *testing.T) {
-		l := startListen(t, "--tls", "--cert", srv.Cert, "--key", srv.Key, "--ca", srv.CA)
+		l := startListen(t, false, "--tls", "--cert", srv.Cert, "--key", srv.Key, "--ca", srv.CA)
 		if _, err := sendTo(t, l.addr, mllp.TLSConfig{Enabled: true, CAFile: srv.CA}, vxu); err == nil {
 			t.Fatal("expected handshake failure without a client certificate")
 		}
@@ -649,7 +649,7 @@ func TestListenTLS(t *testing.T) {
 // TestSendToListen is svnfld talking to svnfld.
 func TestSendToListen(t *testing.T) {
 	vxu := fixture(t, "vxu_v04.hl7")
-	l := startListen(t)
+	l := startListen(t, false)
 	code, out, errs := run([]string{"send", l.addr, "-f", fixturePath("vxu_v04.hl7")}, failReader{t}, Options{})
 	if code != ExitOK || len(acks(t, out)) != 1 {
 		t.Fatalf("send: exit %d err %q", code, errs)
@@ -768,7 +768,7 @@ func TestListenStderrNotBlockedByStdout(t *testing.T) {
 // TestListenMaxConnectionsLimit verifies that with --max-connections 1 a second
 // peer is refused while the first is still served.
 func TestListenMaxConnectionsLimit(t *testing.T) {
-	l := startListen(t, "--max-connections", "1")
+	l := startListen(t, false, "--max-connections", "1")
 	// First peer holds the single slot and is served.
 	r, err := sendTo(t, l.addr, mllp.TLSConfig{}, fixture(t, "vxu_v04.hl7"))
 	if err != nil || r.Class != mllp.Accepted {
@@ -799,7 +799,7 @@ func TestListenMaxConnectionsLimit(t *testing.T) {
 // TestListenMaxFrameSizeLimit verifies that a frame over --max-frame-size closes
 // the connection, writes nothing, and the listener keeps running.
 func TestListenMaxFrameSizeLimit(t *testing.T) {
-	l := startListen(t, "--max-frame-size", "1024")
+	l := startListen(t, false, "--max-frame-size", "1024")
 	// Send a frame larger than 1024 bytes.
 	big := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|BIG|P|2.5.1\rPID|" + strings.Repeat("X", 2048) + "\r")
 	raw, err := net.Dial("tcp", l.addr)
@@ -832,7 +832,7 @@ func TestListenMaxFrameSizeLimit(t *testing.T) {
 // TestListenReadTimeoutLimit verifies that a peer which does not complete a
 // frame within --read-timeout is closed.
 func TestListenReadTimeoutLimit(t *testing.T) {
-	l := startListen(t, "--read-timeout", "200ms")
+	l := startListen(t, false, "--read-timeout", "200ms")
 	raw, err := net.Dial("tcp", l.addr)
 	if err != nil {
 		t.Fatal(err)
@@ -894,7 +894,7 @@ func TestListenWriteTimeoutDropsNonReadingPeer(t *testing.T) {
 // diagnostics does not flood stderr: the first maxDiagnosticsPerMessage are
 // printed, then a single count line.
 func TestListenDiagnosticsCapped(t *testing.T) {
-	l := startListen(t)
+	l := startListen(t, false)
 	flood := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|CAP|P|2.5.1\r" + strings.Repeat("A\r", 1000))
 	if _, err := sendTo(t, l.addr, mllp.TLSConfig{}, flood); err != nil {
 		t.Fatal(err)

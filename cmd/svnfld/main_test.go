@@ -76,4 +76,48 @@ func TestBinaryAgainstVXU(t *testing.T) {
 	if err != nil || string(out) != "Snow\n" {
 		t.Errorf("piped: %q, %v", out, err)
 	}
+
+	// A message holding an OSC 52 sequence: through a pipe (as here) the
+	// exact bytes come out, ESC included. On a terminal the same query shows
+	// \x1b instead (covered by the internal/cli tests with StdoutIsTerminal).
+	osc := []byte("MSH|^~\\&|A|B|C|D|20240101||ADT^A01|1|P|2.5.1\rPID|1||A\x1b]52;c;aGk=\x07B\r")
+	oscFile := filepath.Join(t.TempDir(), "osc.hl7")
+	if err := os.WriteFile(oscFile, osc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd = exec.Command(bin, "PID-3", "-f", oscFile)
+	out, err = cmd.Output()
+	if err != nil || string(out) != "A\x1b]52;c;aGk=\x07B\n" {
+		t.Errorf("pipe query of OSC message: %q, %v", out, err)
+	}
+}
+
+// TestIsTerminal covers the character-device check that decides terminal
+// output: a character device (a terminal, and /dev/null) counts, a pipe and
+// a regular file do not.
+func TestIsTerminal(t *testing.T) {
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = devNull.Close() }()
+	if !isTerminal(devNull) {
+		t.Errorf("isTerminal(%s) = false, want true for a character device", os.DevNull)
+	}
+	f, err := os.CreateTemp(t.TempDir(), "file")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = f.Close() }()
+	if isTerminal(f) {
+		t.Errorf("isTerminal(regular file) = true, want false")
+	}
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = r.Close(); _ = w.Close() }()
+	if isTerminal(r) || isTerminal(w) {
+		t.Errorf("isTerminal(pipe) = true, want false")
+	}
 }

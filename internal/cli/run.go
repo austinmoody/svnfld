@@ -17,6 +17,7 @@ import (
 
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/spec"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // Exit statuses, fixed by the CLI contract.
@@ -173,9 +174,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Options)
 
 	var matched int
 	if fl.json {
-		matched = writeJSON(stdout, queried, path, fl.hasPath, fl.raw, fl.ndjson)
+		matched = writeJSON(stdout, queried, path, fl.hasPath, fl.raw, fl.ndjson, opts.StdoutIsTerminal)
 	} else {
-		matched = writeQuery(stdout, queried, path, fl.raw)
+		matched = writeQuery(stdout, queried, path, fl.raw, opts.StdoutIsTerminal)
 	}
 
 	if fl.strict && anyDiagnostics(queried) {
@@ -319,6 +320,13 @@ func load(file string, stdin io.Reader) ([]*hl7.Message, error) {
 		}
 	}
 	return messages, nil
+}
+
+// errText renders an error for stderr. stderr is for people, and a transport
+// error can hold text the peer selected — a certificate's DNS names — so it is
+// always escaped, terminal or not.
+func errText(err error) string {
+	return termtext.Value([]byte(err.Error()))
 }
 
 // reportDiagnostics writes every queried message's diagnostics to stderr,

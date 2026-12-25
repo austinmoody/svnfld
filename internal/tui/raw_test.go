@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/austinmoody/svnfld/hl7"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 func TestBuildRawLines(t *testing.T) {
@@ -55,7 +56,7 @@ func TestRawOffsetMapOnFixtures(t *testing.T) {
 			for _, c := range v.lines[r.line][r.start:r.end] {
 				sb.WriteString(c.text)
 			}
-			if want := visible(msg.Raw(leaf.Span)); sb.String() != want {
+			if want := termtext.Value(msg.Raw(leaf.Span)); sb.String() != want {
 				t.Errorf("%s: %s highlighted %q, want %q", name, leaf.Path(), sb.String(), want)
 			}
 		}

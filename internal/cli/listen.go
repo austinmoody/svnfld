@@ -13,6 +13,7 @@ import (
 
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/mllp"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // maxDiagnosticsPerMessage caps how many parse diagnostics of one message are
@@ -96,7 +97,14 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 		outMu.Lock()
 		defer outMu.Unlock()
 		if fl.out == "" {
-			if _, err := stdout.Write(m.Source); err != nil {
+			// On a terminal each segment takes one line with control
+			// characters escaped; a pipe gets the bytes exactly as
+			// received. --out files always hold the exact bytes.
+			if opts.StdoutIsTerminal {
+				if _, err := io.WriteString(stdout, termtext.Message(m.Source)); err != nil {
+					return err
+				}
+			} else if _, err := stdout.Write(m.Source); err != nil {
 				return err
 			}
 			_, err := io.WriteString(stdout, "\n")
@@ -107,7 +115,7 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 	handler := func(m *hl7.Message) *hl7.Message {
 		if err := sink(m); err != nil {
 			errMu.Lock()
-			_, _ = fmt.Fprintf(stderr, "svnfld: %v\n", err)
+			_, _ = fmt.Fprintf(stderr, "svnfld: %s\n", errText(err))
 			errMu.Unlock()
 			return hl7.Parse(mllp.BuildACK(m, mllp.AE, "svnfld could not store the message"))
 		}
@@ -143,6 +151,8 @@ func runListen(args []string, stdout, stderr io.Writer, opts Options) int {
 }
 
 // lockedWriter serializes the listener's error lines with message output.
+// The lines can hold text a peer caused, so they are always escaped, terminal
+// or not: each line ends with its own line feed, which is kept.
 type lockedWriter struct {
 	w  io.Writer
 	mu *sync.Mutex
@@ -151,7 +161,12 @@ type lockedWriter struct {
 func (l lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.w.Write(p)
+	esc := termtext.Message(p)
+	if len(p) > 0 && p[len(p)-1] == '\n' {
+		esc += "\n"
+	}
+	_, err := l.w.Write([]byte(esc))
+	return len(p), err
 }
 
 // prepareOutDir creates the directory and proves it is writable before the

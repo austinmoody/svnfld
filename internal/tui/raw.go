@@ -7,6 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 
 	"github.com/austinmoody/svnfld/hl7"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // cell is one rendered unit of the raw view: the text one source rune (or
@@ -28,7 +29,7 @@ type rawView struct {
 }
 
 // buildRaw renders the source. CR, LF, and CRLF end a line and are not
-// shown; every other byte is rendered through [visible], so control bytes
+// shown; every other byte is rendered through [termtext.Value], so control bytes
 // and invalid UTF-8 take up visible cells without shifting anything else.
 func buildRaw(src []byte) *rawView {
 	v := &rawView{}
@@ -52,7 +53,7 @@ func buildRaw(src []byte) *rawView {
 			continue
 		}
 		_, size := utf8.DecodeRune(src[i:])
-		text := visible(src[i : i+size])
+		text := termtext.Value(src[i : i+size])
 		line = append(line, cell{text: text, width: lipgloss.Width(text), offset: i})
 		i += size
 	}
