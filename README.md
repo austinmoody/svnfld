@@ -39,6 +39,13 @@ index omitted when there is exactly one; only populated leaves are emitted, valu
 escape-decoded (`--raw` for the source bytes). Batches come out as a JSON array. There is no
 filtering or transformation syntax: anything past selection is `| jq`.
 
+In a JSON key, the segment identifier keeps its ASCII letters and digits, and every other
+byte is written as `%` plus two uppercase hex digits, so keys stay unique within a message:
+a segment named `PID.5` gives its first field the key `PID%2E5.1`, distinct from the real
+`PID.5.1`. An encoded key is not a path. A path uses the identifier's plain bytes, as in
+`svnfld 'A%B-1' --json`; an identifier that holds whitespace or any of `[ ] ( ) - .`
+cannot be addressed by a path.
+
 Flags: `-f FILE`, `--json`, `--ndjson`, `--raw`, `--all`, `--strict`, `--hl7-version V`
 (override the dictionary version read from MSH-12), `--version`. Parse diagnostics go to
 stderr; `--strict` turns them into exit status 3.

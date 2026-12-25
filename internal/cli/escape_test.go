@@ -104,15 +104,16 @@ func TestQueryEscapesOnTerminal(t *testing.T) {
 	}
 }
 
-// TestJSONEscapesOnTerminal is task 2.2: on a terminal, DEL and C1 in keys and
-// values become JSON \u escapes; the pipe output is unchanged; both decode to
-// the same keys and values, for every corpus fixture and for a segment
-// identifier that holds DEL and C1.
+// TestJSONEscapesOnTerminal is task 2.2: on a terminal, DEL and C1 in values
+// become JSON \u escapes; the pipe output is unchanged; both decode to the
+// same keys and values, for every corpus fixture and for a segment identifier
+// that holds DEL (percent-encoded in the key, so the key itself is plain).
 func TestJSONEscapesOnTerminal(t *testing.T) {
-	// Segment identifier holds DEL; PID-3 holds C1 (U+0085) and DEL.
+	// Segment identifier holds DEL, encoded as P%7FD in the key; PID-3 holds
+	// C1 (U+0085) and DEL.
 	crafted := "MSH|^~\\&|A\rP\x7fD|1\rPID|1||\xc2\x85x\x7f"
-	wantPipe := "{\"MSH.1\":\"|\",\"MSH.2\":\"^~\\\\&\",\"MSH.3\":\"A\",\"P\x7fD.1\":\"1\",\"PID.1\":\"1\",\"PID.3\":\"\xc2\x85x\x7f\"}\n"
-	wantTerm := "{\"MSH.1\":\"|\",\"MSH.2\":\"^~\\\\&\",\"MSH.3\":\"A\",\"P\\u007fD.1\":\"1\",\"PID.1\":\"1\",\"PID.3\":\"\\u0085x\\u007f\"}\n"
+	wantPipe := "{\"MSH.1\":\"|\",\"MSH.2\":\"^~\\\\&\",\"MSH.3\":\"A\",\"P%7FD.1\":\"1\",\"PID.1\":\"1\",\"PID.3\":\"\xc2\x85x\x7f\"}\n"
+	wantTerm := "{\"MSH.1\":\"|\",\"MSH.2\":\"^~\\\\&\",\"MSH.3\":\"A\",\"P%7FD.1\":\"1\",\"PID.1\":\"1\",\"PID.3\":\"\\u0085x\\u007f\"}\n"
 	var outPipe, outTerm bytes.Buffer
 	if exit := Run([]string{"--json"}, strings.NewReader(crafted), &outPipe, io.Discard, Options{}); exit != ExitOK {
 		t.Fatalf("pipe exit %d", exit)
