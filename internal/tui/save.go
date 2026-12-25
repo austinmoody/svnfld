@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"errors"
 	"net"
 	"os"
 	"strings"
@@ -76,10 +77,16 @@ func (m *Model) startSave(quitAfter bool) tea.Cmd {
 		out = append(out, d.msg.Source...)
 		out = append(out, suffix...)
 		m.leaveGuard()
-		// os.WriteFile keeps an existing file's mode; the perm applies
-		// only if the file vanished since the read.
-		if err := os.WriteFile(d.filename, out, 0o644); err != nil {
+		if err := writeFileAtomic(d.filename, out); err != nil {
 			m.notice = "save failed: " + err.Error()
+			var re *replaceError
+			if errors.As(err, &re) {
+				// The file is writable but could not be replaced safely:
+				// offer another path, keeping the quit guard's choice.
+				m.quitAfterSave = quitAfter
+				m.openPrompt(promptSavePath, "save to: ", "")
+				return textinput.Blink
+			}
 			return nil
 		}
 		d.dirty = false
@@ -203,7 +210,7 @@ func (m *Model) confirmPrompt() tea.Cmd {
 			return nil
 		}
 		d := m.doc()
-		if err := os.WriteFile(value, d.msg.Source, 0o644); err != nil {
+		if err := writeFileAtomic(value, d.msg.Source); err != nil {
 			m.notice = "save failed: " + err.Error()
 			return nil
 		}
