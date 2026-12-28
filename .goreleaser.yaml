@@ -34,7 +34,7 @@ changelog:
   use: github-native
 
 git:
-  # A v0.1.0 final tag's notes should span an v0.1.0-rc.1 rehearsal tag.
+  # A v0.1.0 final tag's notes should span a v0.1.0-rc.1 rehearsal tag.
   ignore_tags: ["*-rc*"]
 
 release:

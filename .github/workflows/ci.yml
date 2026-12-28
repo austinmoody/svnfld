@@ -39,7 +39,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - name: goreleaser check
         # Keep the release pipeline config valid on every PR (change
-        # "release-pipeline"). Same SHA-pinned action as release.yml.
+        # "release-pipeline"). The GoReleaser version is pinned here AND in
+        # release.yml — Dependabot does not update it: bump both by hand.
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
