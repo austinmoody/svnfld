@@ -59,6 +59,14 @@ bind failure).
 `go install ...@vX.Y.Z` (both print e.g. `0.1.0`), `dev-<commit>[-dirty]` for a local
 `go build` in the repository, and `dev` when no version information is available.
 
+### Install
+
+Download the archive for your OS and architecture from
+[GitHub Releases](https://github.com/austinmoody/svnfld/releases), or use Go:
+`go install github.com/austinmoody/svnfld/cmd/svnfld@latest`. Until the macOS binary
+is signed and notarized, Gatekeeper may refuse it on first run — System Settings →
+Privacy & Security → "Open Anyway", or `xattr -dr com.apple.quarantine svnfld`.
+
 ### Terminal output
 
 A message can hold bytes that would control the terminal — escape sequences that clear

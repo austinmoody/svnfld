@@ -1,0 +1,53 @@
+# Release pipeline: pushing a v* tag builds cross-platform binaries and
+# publishes a GitHub Release with auto-generated notes (see OpenSpec change
+# "release-pipeline"). Actions are pinned by commit SHA; Dependabot keeps
+# the SHA and the trailing version comment in step (same convention as
+# ci.yml).
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write       # create the GitHub Release, upload artifacts
+  id-token: write       # OIDC for actions/attest (keyless Sigstore)
+  attestations: write   # build provenance attestations
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false   # never kill a release halfway through
+
+jobs:
+  goreleaser:
+    name: goreleaser
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0   # full history for changelog / release notes
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          # Build releases with Go stable, not go.mod's 1.24.2:
+          # govulncheck reports 24 reachable stdlib vulns on 1.24.2, none
+          # on current stable.
+          go-version: stable
+          check-latest: true
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          distribution: goreleaser
+          version: v2.20.7
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # A final tag on the same commit as an rc must not resolve to the
+          # rc again.
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+      - name: Attest build provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          # SLSA provenance (L2) for every artifact, keyless via Sigstore.
+          # Verify with: gh attestation verify <file> --repo austinmoody/svnfld
+          subject-checksums: ./dist/checksums.txt
