@@ -55,6 +55,10 @@ diagnostics present with `--strict`, `4` transport or acknowledgement failure (`
 connection, TLS, timeout, missing/malformed ACK, or any `AE`/`AR`/`CE`/`CR`; `listen`:
 bind failure).
 
+`--version` prints the build's version: the release tag for release binaries and for
+`go install ...@vX.Y.Z` (both print e.g. `0.1.0`), `dev-<commit>[-dirty]` for a local
+`go build` in the repository, and `dev` when no version information is available.
+
 ### Terminal output
 
 A message can hold bytes that would control the terminal — escape sequences that clear
