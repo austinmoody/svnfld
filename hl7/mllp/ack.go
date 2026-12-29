@@ -2,6 +2,7 @@ package mllp
 
 import (
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -116,20 +117,27 @@ var ControlID = func() string {
 }
 
 // BuildACK builds the acknowledgement for a received message: an MSH and an
-// MSA segment, terminated by CR, using the received message's own field
-// separator and encoding characters so the sender can read it with the
-// delimiters it chose. Sender and receiver (MSH-3..6) are swapped, MSH-9 is
-// ACK with the received trigger event, MSH-11 echoes the received processing
-// ID (P when absent), MSH-12 echoes the received version,
-// MSA-1 carries the code, MSA-2 the received control ID, and MSA-3 the text,
-// escaped so delimiters in it cannot alter the segment.
+// MSA segment, terminated by CR. When the received delimiters are safe to
+// echo — all five distinct, printable ASCII characters that are not letters,
+// digits, or spaces — the ACK uses them, so the sender can read it with the
+// delimiters it chose; in every other case it uses the standard |^~\& set.
+// Either way the ACK's own MSH-1 and MSH-2 declare the set in use, so a
+// conforming reader copes. Sender and receiver (MSH-3..6) are swapped, MSH-9
+// is ACK with the received trigger event, MSH-11 echoes the received
+// processing ID (P when absent), MSH-12 echoes the received version, MSA-1
+// carries the code, MSA-2 the received control ID, and MSA-3 the text.
 //
-// A received message with no header, or one that declared fewer than four
-// encoding characters, is acknowledged with the standard |^~\& set; there is
-// nothing sensible to echo, and the sender already has a diagnostic.
+// Every echoed value, the code, and the text are escaped so that delimiters
+// cannot alter the segment and CR, LF, 0x0B, and 0x1C are written as hex
+// escapes, so the result is always exactly two CR-terminated segments in one
+// frame whatever the received message held, and each value still decodes to
+// what was received.
+//
+// A received message with no header is acknowledged with the standard set;
+// there is nothing sensible to echo, and the sender already has a diagnostic.
 func BuildACK(received *hl7.Message, code Code, text string) []byte {
 	d := hl7.StandardDelimiters()
-	if received != nil && received.Segment("MSH") != nil && complete(received.Delimiters) {
+	if received != nil && received.Segment("MSH") != nil && safeDelimiters(received.Delimiters) {
 		d = received.Delimiters
 	}
 	var (
@@ -153,20 +161,20 @@ func BuildACK(received *hl7.Message, code Code, text string) []byte {
 	enc := string([]byte{d.Component.Byte, d.Repetition.Byte, d.Escape.Byte, d.Subcomponent.Byte})
 	msgType := "ACK"
 	if event != "" {
-		msgType += string(d.Component.Byte) + d.Encode(event)
+		msgType += string(d.Component.Byte) + encodeACK(d, event)
 	}
 	msh := []string{
 		"MSH" + fs + enc,
-		d.Encode(recvApp), d.Encode(recvFac), // we are the receiver; now we send
-		d.Encode(sendApp), d.Encode(sendFac),
+		encodeACK(d, recvApp), encodeACK(d, recvFac), // we are the receiver; now we send
+		encodeACK(d, sendApp), encodeACK(d, sendFac),
 		Clock().UTC().Format("20060102150405"),
 		"",
 		msgType,
-		d.Encode(ControlID()),
-		d.Encode(processing),
-		d.Encode(version),
+		encodeACK(d, ControlID()),
+		encodeACK(d, processing),
+		encodeACK(d, version),
 	}
-	msa := []string{"MSA", string(code), d.Encode(control), d.Encode(text)}
+	msa := []string{"MSA", encodeACK(d, string(code)), encodeACK(d, control), encodeACK(d, text)}
 
 	out := make([]byte, 0, 128)
 	out = appendJoined(out, msh, d.Field)
@@ -175,9 +183,64 @@ func BuildACK(received *hl7.Message, code Code, text string) []byte {
 	return append(out, '\r')
 }
 
-// complete reports whether all four encoding characters were declared.
-func complete(d hl7.Delimiters) bool {
-	return d.Component.Present && d.Repetition.Present && d.Escape.Present && d.Subcomponent.Present
+// encodeACK encodes text for the acknowledgement: d.Encode first, then CR,
+// LF, 0x0B, and 0x1C as hex escapes, so echoed content can neither add a
+// field nor end a segment or a frame. The order matters: encoding first means
+// the replacement pass never meets an escape character it inserts, because
+// the delimiters in play never are one of the four structural bytes.
+func encodeACK(d hl7.Delimiters, text string) string {
+	s := d.Encode(text)
+	if !strings.ContainsAny(s, "\r\n\x0b\x1c") {
+		return s
+	}
+	const hexDigits = "0123456789ABCDEF"
+	esc := d.Escape.Byte
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		switch b := s[i]; b {
+		case '\r', '\n', 0x0B, 0x1C:
+			out = append(out, esc, 'X', hexDigits[b>>4], hexDigits[b&0x0F], esc)
+		default:
+			out = append(out, b)
+		}
+	}
+	return string(out)
+}
+
+// safeDelimiters reports whether the received delimiters can be echoed in an
+// acknowledgement: all four encoding characters declared, all five distinct,
+// and each a printable ASCII character (0x21–0x7E) that is not a letter or a
+// digit, so no delimiter collides with a control byte or with the characters
+// an escape sequence is made of.
+func safeDelimiters(d hl7.Delimiters) bool {
+	if !d.Component.Present || !d.Repetition.Present || !d.Escape.Present || !d.Subcomponent.Present {
+		return false
+	}
+	if !safeDelimiterByte(d.Field) {
+		return false
+	}
+	var seen [256]bool
+	seen[d.Field] = true
+	for _, ob := range []hl7.OptionalByte{d.Component, d.Repetition, d.Escape, d.Subcomponent} {
+		if !safeDelimiterByte(ob.Byte) || seen[ob.Byte] {
+			return false
+		}
+		seen[ob.Byte] = true
+	}
+	return true
+}
+
+// safeDelimiterByte reports whether b can serve as an echoed delimiter: a
+// printable ASCII character that is not a letter, digit, or space.
+func safeDelimiterByte(b byte) bool {
+	if b < 0x21 || b > 0x7E {
+		return false
+	}
+	switch {
+	case b >= '0' && b <= '9', b >= 'A' && b <= 'Z', b >= 'a' && b <= 'z':
+		return false
+	}
+	return true
 }
 
 func appendJoined(out []byte, fields []string, sep byte) []byte {

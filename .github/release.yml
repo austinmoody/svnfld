@@ -1,0 +1,14 @@
+# Categories for GitHub's auto-generated release notes (used by GoReleaser's
+# changelog.use: github-native). The repo's existing labels are enhancement
+# and bug; the "release" label marks the develop -> main merge PR so it does
+# not list itself in its own notes. Create the label once via repo settings.
+changelog:
+  exclude:
+    labels: [release]
+  categories:
+    - title: Features
+      labels: [enhancement]
+    - title: Bug fixes
+      labels: [bug]
+    - title: Other changes
+      labels: ["*"]

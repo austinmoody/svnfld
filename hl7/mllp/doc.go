@@ -9,7 +9,11 @@
 // both sides share.
 //
 // The framing bytes are the same three [hl7.Ingest] strips from pasted or
-// piped input; the two agree by construction and are cross-tested.
+// piped input, and [hl7.Ingest] keeps a line boundary where it removes an
+// end-of-block, so the two agree on the messages a well-formed stream holds
+// and are cross-tested. They differ outside frames: [Reader] discards bytes
+// before a start-of-block and yields nothing for a truncated frame, while
+// [hl7.Ingest], on a finished buffer, keeps both.
 //
 // Message bytes are carried verbatim: the transport never re-serializes a
 // message from its tree, so what a peer receives is exactly what

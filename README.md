@@ -29,6 +29,7 @@ svnfld send engine:2575 -f batch.hl7 | svnfld 'MSA-1' --all
 svnfld send engine:2575 --tls --ca ca.pem --cert me.pem --key me.key -f msg.hl7
 svnfld listen :2575                    # ACK everything AA, messages to stdout
 svnfld listen :2575 --out captured/    # one file per message
+svnfld listen :2575 --max-connections 32 --max-frame-size 4194304 --read-timeout 30s
 svnfld listen :2575 --tls --cert srv.pem --key srv.key --ca clients.pem
 ```
 
@@ -38,6 +39,13 @@ index omitted when there is exactly one; only populated leaves are emitted, valu
 escape-decoded (`--raw` for the source bytes). Batches come out as a JSON array. There is no
 filtering or transformation syntax: anything past selection is `| jq`.
 
+In a JSON key, the segment identifier keeps its ASCII letters and digits, and every other
+byte is written as `%` plus two uppercase hex digits, so keys stay unique within a message:
+a segment named `PID.5` gives its first field the key `PID%2E5.1`, distinct from the real
+`PID.5.1`. An encoded key is not a path. A path uses the identifier's plain bytes, as in
+`svnfld 'A%B-1' --json`; an identifier that holds whitespace or any of `[ ] ( ) - .`
+cannot be addressed by a path.
+
 Flags: `-f FILE`, `--json`, `--ndjson`, `--raw`, `--all`, `--strict`, `--hl7-version V`
 (override the dictionary version read from MSH-12), `--version`. Parse diagnostics go to
 stderr; `--strict` turns them into exit status 3.
@@ -46,6 +54,42 @@ Exit status: `0` success, `1` no match (or nothing to send), `2` usage error, `3
 diagnostics present with `--strict`, `4` transport or acknowledgement failure (`send`:
 connection, TLS, timeout, missing/malformed ACK, or any `AE`/`AR`/`CE`/`CR`; `listen`:
 bind failure).
+
+`--version` prints the build's version: the release tag for release binaries and for
+`go install ...@vX.Y.Z` (both print e.g. `0.1.0`), `dev-<commit>[-dirty]` for a local
+`go build` in the repository, and `dev` when no version information is available.
+
+### Install
+
+Download the archive for your OS and architecture from
+[GitHub Releases](https://github.com/austinmoody/svnfld/releases), or use Go:
+`go install github.com/austinmoody/svnfld/cmd/svnfld@latest`. Until the macOS binary
+is signed and notarized, Gatekeeper may refuse it on first run — System Settings →
+Privacy & Security → "Open Anyway", or `xattr -dr com.apple.quarantine svnfld`. Windows
+may warn about or block the unsigned `.exe` when launched from Explorer (launching it
+from a terminal usually avoids the SmartScreen prompt). Verify a download against the
+release's attestation with `gh attestation verify <file> --repo austinmoody/svnfld`,
+and check it against `checksums.txt` from the same release.
+
+### Terminal output
+
+A message can hold bytes that would control the terminal — escape sequences that clear
+the screen, set the window title, or write the clipboard — and for `listen` the sender
+is a network peer. So when stdout is a terminal, message text written by query mode,
+`--json`, `send`, and `listen` (also with `--raw`) shows every C0, DEL, and C1 control
+character and every invalid UTF-8 byte as a visible escape: `\x1b` for ESC, `\x0d` for CR,
+`\u0085` for a C1 character. `send` and `listen` write each segment on its own line, and
+`--json` writes DEL and C1 as JSON `\u` escapes, so the output is still valid JSON that
+decodes to the same keys and values. Text from a message or a peer on stderr (MSA-3,
+connection and TLS errors, the `listen` error log) is always escaped, terminal or not.
+
+A pipe or a file gets the exact bytes instead, unchanged:
+
+```sh
+svnfld 'PID-5' -f msg.hl7            # on a terminal: control characters shown as escapes
+svnfld 'PID-5' -f msg.hl7 | cat      # in a pipe: the decoded bytes exactly, ESC included
+svnfld listen :2575 --out captured/  # --out files always hold the exact message bytes
+```
 
 ### Viewer
 
@@ -93,7 +137,15 @@ fields, or repetitions is not supported yet.
 **Saving** writes back to the opened file when that file holds exactly one unframed message
 and has not changed on disk since it was opened. Otherwise — stdin, a batch or MLLP-framed
 file, an acknowledgement — `w` asks for a path, so a file the viewer cannot rewrite
-faithfully is never overwritten.
+faithfully is never overwritten. A save replaces the whole file: it writes a temporary file
+in the same directory and renames it over the target, so a failed or interrupted save leaves
+the previous bytes intact and never a partial file or a leftover temporary file. Saving
+through a symbolic link replaces the file the link points to and keeps the link. An existing
+file keeps its owner, group, and permission bits; a file a save creates is readable and
+writable by its owner only (mode 0600). When the replacement fails — the directory does not
+permit a new file, the disk is full, the owner or group cannot be kept — `w` opens the path
+prompt with the reason, so the edits can be saved elsewhere. A save breaks hard links to the
+file: the other links keep the old bytes.
 
 **Sending** delivers the message as it stands, unsaved edits included, over plain TCP (for
 TLS use the `send` subcommand). The target is remembered for the session only. The reply
@@ -113,11 +165,26 @@ rejected ACK is reported and the remaining messages still go. `--timeout D` boun
 exchange (default 30s). TLS: `--tls`, `--ca FILE` (trust that bundle instead of the system
 roots), `--cert`/`--key FILE` (client certificate), `--insecure` (skip verification).
 
-`listen` writes every message out and acknowledges it `AA` once stored — `AE`, with the reason in MSA-3, if it could not be. With `--out DIR` each message
+`listen` writes every message out and acknowledges it `AA` once stored — `AE`, with fixed text in MSA-3, if it could not be (the cause goes to stderr). With `--out DIR` each message
 gets its own file, `<UTC time>_<MSH-10>.hl7`, written whole and never overwritten, so an
 interrupted run cannot corrupt what was already captured and each file can be processed as
 it lands. Without `--out`, messages stream to stdout. `--tls --cert --key` serves TLS;
 adding `--ca` requires and verifies client certificates. It runs until interrupted.
+
+`listen` also limits what a peer can consume: `--max-connections N` (default 16) refuses
+connections beyond N, `--max-frame-size BYTES` (default 8388608) closes a connection whose
+frame exceeds that many bytes, and `--read-timeout D` (default 0, no limit) closes a
+connection that takes longer than D to deliver one frame. One message is parsed and written
+at a time, and a peer that does not read its acknowledgement is dropped after 30 seconds.
+Live reply buffers are about `5 × max-connections × max-frame-size` in the worst case — an
+ACK echoes MSH fields with escaping, so a reply can be 5× its frame (a raw 0x0B becomes
+`\X0B\`) — about 0.6 GiB at the defaults — plus one parse tree at a time (`listen` handles
+one message at a time). Resident memory runs higher than the live figure until the Go heap
+collector catches up; measured on the whole listener at the defaults with 16 peers each
+sending one nearly-8 MiB frame whose replies are never read, peak resident was about 2.6 GiB
+(`|` frames), so size for roughly that. Parsing one frame after the allocation fix peaked at
+1.66 GiB for an 8 MiB `|` frame (1.08 GiB `~`, 0.71 GiB `^`, 0.27 GiB `&`); a 16 MiB `|` frame
+peaked at 3.32 GiB, which is why the frame-size default is 8 MiB.
 
 Saved targets and TLS profiles are not implemented yet; when they are, they will live under
 `os.UserConfigDir()/svnfld/` (`~/.config/svnfld/` on Linux, `~/Library/Application

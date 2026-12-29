@@ -8,6 +8,7 @@ import (
 
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/spec"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // nodeByPath finds a node index by its rendered path.
@@ -151,8 +152,8 @@ func TestVisible(t *testing.T) {
 		{"\x7f", `\x7f`},
 	}
 	for _, tc := range tests {
-		if got := visible([]byte(tc.in)); got != tc.want {
-			t.Errorf("visible(%q) = %q, want %q", tc.in, got, tc.want)
+		if got := termtext.Value([]byte(tc.in)); got != tc.want {
+			t.Errorf("termtext.Value(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }

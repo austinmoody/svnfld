@@ -34,12 +34,14 @@ var mshID = []byte("MSH")
 // Ingest turns whatever arrived — pasted, piped, opened, or read off a socket
 // — into individually parseable items.
 //
-// It normalizes first, removing MLLP framing bytes and trimming whitespace
-// around the whole input, then splits the result at each MSH segment and at
-// each transition into or out of a batch envelope. Normalization stops there:
-// within an item the bytes are a verbatim slice of the normalized input, line
-// endings included, so every item round-trips byte-identically through
-// [Parse].
+// It normalizes first, removing MLLP framing bytes — leaving a line
+// terminator in place of a removed end-of-block when none is already there,
+// so two frames never merge into one line — and trimming whitespace around
+// the whole
+// input, then splits the result at each MSH segment and at each transition
+// into or out of a batch envelope. Normalization stops there: within an item
+// the bytes are a verbatim slice of the normalized input, line endings
+// included, so every item round-trips byte-identically through [Parse].
 //
 // Ingest always returns at least one item, so callers never have to tell
 // "nothing to show" apart from an error. Empty input yields a single item
@@ -63,26 +65,61 @@ func Ingest(src []byte) []Item {
 
 // normalize strips MLLP framing — the start-of-block byte 0x0B and the
 // end-of-block pair 0x1C 0x0D — and trims whitespace around the whole input.
-// Nothing else is touched: line endings inside the content are the content.
+// Where an end-of-block is removed between two runs of content it leaves a
+// line boundary, so the message before it and the content after it never
+// share a line. A start-of-block is only dropped. Nothing else is touched:
+// line endings inside the content are the content.
+//
+// The boundary is one line terminator, written just before the next kept
+// byte, and only when none is there already: nothing is added when the
+// output so far is empty or ends with a line terminator, when the next kept
+// byte is itself a line terminator, or when no content follows. It is '\r',
+// except directly after a 0x1C, where normalize writes '\n' so that it never
+// itself completes an end-of-block pair. It is the only byte normalize ever
+// adds, at most one per removed pair, so the output never outgrows the
+// len(src) buffer it is allocated with.
 //
 // When neither framing byte is present the result is a slice of src rather
 // than a copy, so the common case allocates nothing.
 func normalize(src []byte) []byte {
 	if framed(src) {
 		out := make([]byte, 0, len(src))
+		// boundary is set when an end-of-block has been removed after
+		// content that did not end its own line.
+		boundary := false
 		for i := 0; i < len(src); i++ {
+			b := src[i]
 			switch {
-			case src[i] == 0x0B:
+			case b == 0x0B:
 				continue
-			case src[i] == 0x1C && i+1 < len(src) && src[i+1] == 0x0D:
+			case b == 0x1C && i+1 < len(src) && src[i+1] == 0x0D:
+				if n := len(out); n > 0 && !isLineTerminator(out[n-1]) {
+					boundary = true
+				}
 				i++
 				continue
 			}
-			out = append(out, src[i])
+			if boundary {
+				boundary = false
+				switch {
+				case isLineTerminator(b):
+					// The input supplies the boundary.
+				case out[len(out)-1] == 0x1C:
+					out = append(out, '\n')
+				default:
+					out = append(out, '\r')
+				}
+			}
+			out = append(out, b)
 		}
 		src = out
 	}
 	return bytes.Trim(src, " \t\r\n")
+}
+
+// isLineTerminator reports whether b ends a line.
+func isLineTerminator(b byte) bool {
+	return b == '\r' || b == '\n'
 }
 
 // framed reports whether src carries MLLP framing bytes that normalization

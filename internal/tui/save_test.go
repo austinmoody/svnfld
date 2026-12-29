@@ -2,6 +2,7 @@ package tui
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -519,5 +520,237 @@ func TestPromptsReturnToTheViewTheyOpenedFrom(t *testing.T) {
 	f, _ = press(f, "r", "w") // in place, from the raw view
 	if f.focus != focusRaw || !strings.HasPrefix(f.notice, "saved") {
 		t.Errorf("in-place save from the raw view: focus %v notice %q", f.focus, f.notice)
+	}
+}
+
+// dirtyFileModel returns a model over a single savable file with PID-3
+// edited to 999, plus the source path and its original bytes.
+func dirtyFileModel(t *testing.T) (Model, string, []byte) {
+	t.Helper()
+	orig := []byte(header + "PID|1||123")
+	path := tempMessage(t, "msg.hl7", orig)
+	m := goTo(t, openModel(firstMessage(t, orig), path, ""), "PID-3")
+	m, _ = press(m, "enter")
+	m, _ = retype(m, "999")
+	m, _ = press(m, "enter")
+	if !m.doc().dirty {
+		t.Fatal("setup: document is not dirty")
+	}
+	return m, path, orig
+}
+
+// checkPromptAfterFailedSave asserts the state after an in-place replacement
+// failed and then completes the save from the prompt.
+func checkPromptAfterFailedSave(t *testing.T, m Model, path string, orig []byte, wantQuit bool) {
+	t.Helper()
+	if m.focus != focusPrompt || m.promptKind != promptSavePath {
+		t.Fatalf("focus %v kind %v; want the save-path prompt (notice %q)", m.focus, m.promptKind, m.notice)
+	}
+	if !strings.Contains(m.notice, "save failed") || !strings.Contains(m.notice, path) {
+		t.Errorf("notice %q does not give the failure and name the source file", m.notice)
+	}
+	if got := readFile(t, path); !bytes.Equal(got, orig) {
+		t.Error("the source file changed despite the failed save")
+	}
+	if !m.doc().dirty {
+		t.Error("the failed save cleared the modified marker")
+	}
+	out := filepath.Join(t.TempDir(), "out.hl7")
+	m, _ = retype(m, out)
+	m, cmd := press(m, "enter")
+	if got := readFile(t, out); !bytes.Contains(got, []byte("999")) {
+		t.Errorf("the prompted save did not write the edit: %q", got)
+	}
+	if m.doc().dirty {
+		t.Error("the prompted save did not clear the modified marker")
+	}
+	if wantQuit && (cmd == nil || !m.quitting) {
+		t.Errorf("the quit-guard save did not quit after the prompted save (notice %q)", m.notice)
+	}
+	if !wantQuit && m.quitting {
+		t.Error("a save from w quit the viewer")
+	}
+}
+
+func TestStartSaveReplacementFailureOffersPrompt(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file modes")
+	}
+
+	readOnlyDir := func(t *testing.T, path string) {
+		t.Helper()
+		dir := filepath.Dir(path)
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	}
+
+	t.Run("read-only directory from w", func(t *testing.T) {
+		m, path, orig := dirtyFileModel(t)
+		readOnlyDir(t, path)
+		m, _ = press(m, "w")
+		checkPromptAfterFailedSave(t, m, path, orig, false)
+	})
+
+	t.Run("read-only directory from the quit guard", func(t *testing.T) {
+		m, path, orig := dirtyFileModel(t)
+		readOnlyDir(t, path)
+		m, _ = press(m, "q", "s")
+		checkPromptAfterFailedSave(t, m, path, orig, true)
+	})
+
+	failWriteOnce := func(t *testing.T) {
+		t.Helper()
+		failed := false
+		swapHook(t, &writeHook, func(f *os.File, d []byte) error {
+			if !failed {
+				failed = true
+				return errors.New("injected write failure")
+			}
+			for len(d) > 0 {
+				n, err := f.Write(d)
+				if err != nil {
+					return err
+				}
+				d = d[n:]
+			}
+			return nil
+		})
+	}
+
+	t.Run("failed write from w", func(t *testing.T) {
+		m, path, orig := dirtyFileModel(t)
+		failWriteOnce(t)
+		m, _ = press(m, "w")
+		checkPromptAfterFailedSave(t, m, path, orig, false)
+	})
+
+	t.Run("failed write from the quit guard", func(t *testing.T) {
+		m, path, orig := dirtyFileModel(t)
+		failWriteOnce(t)
+		m, _ = press(m, "q", "s")
+		checkPromptAfterFailedSave(t, m, path, orig, true)
+	})
+}
+
+func TestConfirmPromptSaveAtomic(t *testing.T) {
+	newDirty := func(t *testing.T) Model {
+		t.Helper()
+		m := goTo(t, openModel(parseInline(header+"PID|1||123"), "", ""), "PID-3")
+		m, _ = press(m, "enter")
+		m, _ = retype(m, "999")
+		m, _ = press(m, "enter")
+		if !m.doc().dirty {
+			t.Fatal("setup: document is not dirty")
+		}
+		return m
+	}
+
+	t.Run("new file is created with mode 0600", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "new.hl7")
+		m, _ := press(newDirty(t), "w")
+		m, _ = retype(m, out)
+		m, _ = press(m, "enter")
+		fi, err := os.Stat(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o600 {
+			t.Errorf("mode %o, want 600", perm)
+		}
+		if got := readFile(t, out); !bytes.Equal(got, m.doc().msg.Source) {
+			t.Errorf("written bytes differ from the message source")
+		}
+	})
+
+	t.Run("existing file keeps its mode", func(t *testing.T) {
+		out := tempMessage(t, "out.hl7", []byte("old"))
+		if err := os.Chmod(out, 0o640); err != nil {
+			t.Fatal(err)
+		}
+		m, _ := press(newDirty(t), "w")
+		m, _ = retype(m, out)
+		m, _ = press(m, "enter")
+		fi, err := os.Stat(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := fi.Mode().Perm(); perm != 0o640 {
+			t.Errorf("mode %o, want 640", perm)
+		}
+		if got := readFile(t, out); !bytes.Equal(got, m.doc().msg.Source) {
+			t.Errorf("written bytes differ from the message source")
+		}
+	})
+
+	t.Run("failed replacement keeps the prompt open", func(t *testing.T) {
+		out := filepath.Join(t.TempDir(), "out.hl7")
+		if err := os.WriteFile(out, []byte("old"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		swapHook(t, &renameHook, func(_, _ string) error {
+			return errors.New("injected rename failure")
+		})
+		m, _ := press(newDirty(t), "w")
+		m, _ = retype(m, out)
+		m, _ = press(m, "enter")
+		if m.focus != focusPrompt {
+			t.Errorf("focus %v; the prompt must stay open after a failed save", m.focus)
+		}
+		if !strings.Contains(m.notice, "save failed") || !strings.Contains(m.notice, out) {
+			t.Errorf("notice = %q, want the failure and the path", m.notice)
+		}
+		if !m.doc().dirty {
+			t.Error("a failed save cleared the modified marker")
+		}
+		if got := readFile(t, out); !bytes.Equal(got, []byte("old")) {
+			t.Errorf("the target changed despite the failed save: %q", got)
+		}
+		if left := tempLeftovers(t, filepath.Dir(out)); len(left) > 0 {
+			t.Errorf("temporary files left behind: %v", left)
+		}
+	})
+
+	t.Run("empty message saves exactly its bytes", func(t *testing.T) {
+		msg := hl7.Parse(nil)
+		m := openModel(msg, "", "")
+		m, _ = press(m, "w")
+		out := filepath.Join(t.TempDir(), "empty.hl7")
+		m, _ = retype(m, out)
+		_, _ = press(m, "enter")
+		if got := readFile(t, out); !bytes.Equal(got, msg.Source) {
+			t.Errorf("written bytes %q, want exactly the source %q", got, msg.Source)
+		}
+	})
+
+	t.Run("garbage message saves exactly its bytes", func(t *testing.T) {
+		garbage := []byte{0xff, 0xfe, 0x00, 'x', 0x0b, 0x1c, 'y'}
+		msg := hl7.Parse(garbage)
+		m := openModel(msg, "", "")
+		m, _ = press(m, "w")
+		out := filepath.Join(t.TempDir(), "garbage.hl7")
+		m, _ = retype(m, out)
+		_, _ = press(m, "enter")
+		if got := readFile(t, out); !bytes.Equal(got, msg.Source) {
+			t.Errorf("written bytes %q, want exactly the source %q", got, msg.Source)
+		}
+	})
+}
+
+func TestPromptConfirmedFromRawView(t *testing.T) {
+	m := openModel(parseFixture(t, "vxu_v04.hl7"), "", "") // stdin, so w prompts
+	m, _ = press(m, "r", "w")
+	if m.focus != focusPrompt || m.promptKind != promptSavePath {
+		t.Fatalf("w from the raw view did not open the save prompt (focus %v)", m.focus)
+	}
+	out := filepath.Join(t.TempDir(), "out.hl7")
+	m, _ = retype(m, out)
+	m, _ = press(m, "enter")
+	if m.focus != focusRaw {
+		t.Errorf("focus %v after confirming, want the raw view", m.focus)
+	}
+	if got := readFile(t, out); !bytes.Equal(got, m.doc().msg.Source) {
+		t.Errorf("written bytes differ from the message source")
 	}
 }

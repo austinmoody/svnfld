@@ -3,20 +3,26 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/austinmoody/svnfld/hl7"
 )
 
 // Key renders a leaf's position as its flat JSON key: the collapsed path in
 // dot form — SEG, [N] when the segment recurs, .F, [R] when the field
-// repeats, .C, .S. Keys are addresses of data, not echoes of a query.
+// repeats, .C, .S. In the segment identifier every byte that is not an ASCII
+// letter or digit is written as % followed by two uppercase hex digits, so
+// that no two leaves of a message share a key: PID.5 yields PID%2E5.1. Keys
+// are addresses of data, not echoes of a query; an encoded key is not a
+// path — do not use it as one.
 func Key(leaf hl7.Match) string {
 	p := leaf.Path()
 	var b strings.Builder
-	b.WriteString(p.Segment)
+	writeEncodedSegment(&b, p.Segment)
 	if p.SegmentOccurrence > 0 {
 		b.WriteByte('[')
 		b.WriteString(strconv.Itoa(p.SegmentOccurrence))
@@ -43,15 +49,45 @@ func Key(leaf hl7.Match) string {
 	return b.String()
 }
 
+// upperHex is the uppercase hexadecimal alphabet used to percent-encode bytes
+// in a key's segment identifier.
+const upperHex = "0123456789ABCDEF"
+
+// writeEncodedSegment writes the segment identifier with every byte that is
+// not an ASCII letter or digit as % followed by two uppercase hex digits.
+// Encoding bytes, not characters, keeps invalid UTF-8 distinct (the JSON
+// encoder would fold each such byte to U+FFFD), and encoding % itself means
+// two different identifiers never render to the same text. After encoding,
+// an identifier holds only letters, digits, and %, so the . or [ that
+// follows it is never in doubt.
+func writeEncodedSegment(b *strings.Builder, s string) {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(upperHex[c>>4])
+		b.WriteByte(upperHex[c&0x0f])
+	}
+}
+
 // writeJSON emits the flat JSON form of each message and returns the number
 // of leaves emitted across all messages. With a path, only leaves inside the
 // path's matches are emitted. One message is a bare object; more are an
-// array, or one object per line with ndjson.
-func writeJSON(w io.Writer, messages []*hl7.Message, path hl7.Path, scoped, raw, ndjson bool) int {
+// array, or one object per line with ndjson. When terminal is set, DEL and C1
+// control characters in values are written as JSON \u escapes (keys cannot hold
+// them: the identifier is percent-encoded); in a pipe the object bytes are
+// written exactly.
+func writeJSON(w io.Writer, messages []*hl7.Message, path hl7.Path, scoped, raw, ndjson, terminal bool) int {
 	total := 0
 	objects := make([][]byte, len(messages))
 	for i, m := range messages {
 		obj, n := renderObject(m, path, scoped, raw)
+		if terminal {
+			obj = escapeJSONControl(obj)
+		}
 		objects[i] = obj
 		total += n
 	}
@@ -144,4 +180,27 @@ func appendQuoted(b []byte, s string) []byte {
 	enc.SetEscapeHTML(false)
 	_ = enc.Encode(s)
 	return append(b, bytes.TrimRight(buf.Bytes(), "\n")...)
+}
+
+// escapeJSONControl rewrites DEL and C1 control characters in a JSON object
+// as \u escapes, so a terminal cannot obey them. encoding/json already escapes
+// C0 characters and replaces invalid UTF-8; DEL and C1 pass through, and they
+// can appear only inside string literals, so a rune-wise walk of the object is
+// exact. The result is still valid JSON and decodes to the same keys and
+// values.
+func escapeJSONControl(b []byte) []byte {
+	out := make([]byte, 0, len(b))
+	for i := 0; i < len(b); {
+		r, size := utf8.DecodeRune(b[i:])
+		switch {
+		case r == 0x7f:
+			out = append(out, `\u007f`...)
+		case r >= 0x80 && r < 0xa0:
+			out = append(out, []byte(fmt.Sprintf(`\u%04x`, r))...)
+		default:
+			out = append(out, b[i:i+size]...)
+		}
+		i += size
+	}
+	return out
 }

@@ -12,6 +12,7 @@ import (
 	"github.com/austinmoody/svnfld/hl7"
 	"github.com/austinmoody/svnfld/hl7/mllp"
 	"github.com/austinmoody/svnfld/hl7/spec"
+	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
 // sendFlags holds the send subcommand's options.
@@ -143,7 +144,7 @@ func runSend(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Opti
 	ctx := opts.context()
 	conn, err := mllp.Dial(ctx, mllp.Client{Addr: addr, TLS: fl.tls.config(), Timeout: fl.timeout})
 	if err != nil {
-		_, _ = fmt.Fprintf(stderr, "svnfld: %v\n", err)
+		_, _ = fmt.Fprintf(stderr, "svnfld: %s\n", errText(err))
 		if strictFailed {
 			return ExitStrict
 		}
@@ -159,12 +160,20 @@ func runSend(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Opti
 		}
 		ack, err := conn.Send(ctx, m.Serialize())
 		if err != nil {
-			_, _ = fmt.Fprintf(stderr, "svnfld: %s%v\n", prefix, err)
+			_, _ = fmt.Fprintf(stderr, "svnfld: %s%s\n", prefix, errText(err))
 			failed = true
 			break // the connection is gone; later messages cannot follow
 		}
-		_, _ = stdout.Write(ack.Serialize())
-		_, _ = io.WriteString(stdout, "\n")
+		if opts.StdoutIsTerminal {
+			// Each segment takes one line, control characters escaped; the
+			// trailing segment terminator is dropped, so the newline below
+			// ends the acknowledgement without an empty line.
+			_, _ = io.WriteString(stdout, termtext.Message(ack.Serialize()))
+			_, _ = io.WriteString(stdout, "\n")
+		} else {
+			_, _ = stdout.Write(ack.Serialize())
+			_, _ = io.WriteString(stdout, "\n")
+		}
 		r := mllp.Classify(ack)
 		switch r.Class {
 		case mllp.Accepted:
@@ -174,7 +183,9 @@ func runSend(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Opti
 		default:
 			_, _ = fmt.Fprintf(stderr, "svnfld: %s%s %s", prefix, r.Class, r.Code)
 			if r.Text != "" {
-				_, _ = fmt.Fprintf(stderr, ": %s", r.Text)
+				// MSA-3 is peer text: always escaped, terminal or not, and it
+				// stays on one line.
+				_, _ = fmt.Fprintf(stderr, ": %s", termtext.Value([]byte(r.Text)))
 			}
 			_, _ = io.WriteString(stderr, "\n")
 			failed = true

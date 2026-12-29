@@ -239,6 +239,7 @@ func decomposeSegment(
 		// encoding characters. Neither is decomposed — their values are the
 		// delimiters — so splitting on the field separator puts field 3 at
 		// token 2, and every later token at its index plus three.
+		segment.Fields = make([]Field, 0, len(tokens))
 		segment.Fields = append(segment.Fields,
 			Field{Span: Span{Start: idSpan.End, End: idSpan.End + 1}, Number: 1},
 			Field{Span: tokens[1], Number: 2},
@@ -249,6 +250,7 @@ func decomposeSegment(
 		return segment, diagnostics
 	}
 
+	segment.Fields = make([]Field, 0, len(tokens)-1)
 	for i, token := range tokens[1:] {
 		segment.Fields = append(segment.Fields, decomposeField(src, token, i+1, delimiters))
 	}
@@ -278,11 +280,17 @@ func isConventionalID(id []byte) bool {
 // appear" — and means the same thing.
 func decomposeField(src []byte, span Span, number int, delimiters Delimiters) Field {
 	field := Field{Span: span, Number: number}
-	for _, repSpan := range splitOptional(src, span, delimiters.Repetition) {
+	reps := splitOptional(src, span, delimiters.Repetition)
+	field.Repetitions = make([]Repetition, 0, len(reps))
+	for _, repSpan := range reps {
 		repetition := Repetition{Span: repSpan}
-		for _, compSpan := range splitOptional(src, repSpan, delimiters.Component) {
+		comps := splitOptional(src, repSpan, delimiters.Component)
+		repetition.Components = make([]Component, 0, len(comps))
+		for _, compSpan := range comps {
 			component := Component{Span: compSpan}
-			for _, subSpan := range splitOptional(src, compSpan, delimiters.Subcomponent) {
+			subs := splitOptional(src, compSpan, delimiters.Subcomponent)
+			component.Subcomponents = make([]Subcomponent, 0, len(subs))
+			for _, subSpan := range subs {
 				component.Subcomponents = append(component.Subcomponents, Subcomponent{Span: subSpan})
 			}
 			repetition.Components = append(repetition.Components, component)
@@ -304,8 +312,16 @@ func splitOptional(src []byte, span Span, delimiter OptionalByte) []Span {
 // split divides a span on a delimiter byte. It always returns at least one
 // span, and trailing delimiters produce trailing empty spans rather than being
 // dropped, because an empty trailing element is content the source contained.
+// The delimiter is counted first so the result is allocated once at its exact
+// length (D5), which keeps a flood of delimiters from growing the slice.
 func split(src []byte, span Span, delimiter byte) []Span {
-	spans := []Span{}
+	count := 1
+	for i := span.Start; i < span.End; i++ {
+		if src[i] == delimiter {
+			count++
+		}
+	}
+	spans := make([]Span, 0, count)
 	tokenStart := span.Start
 	for i := span.Start; i < span.End; i++ {
 		if src[i] == delimiter {
