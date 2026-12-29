@@ -1,0 +1,44 @@
+# Release pipeline for svnfld. Runs in .github/workflows/release.yml on v* tag
+# pushes (see OpenSpec change "release-pipeline"). Validate locally with:
+#   goreleaser check && goreleaser release --snapshot --clean
+version: 2
+project_name: svnfld
+
+builds:
+  - main: ./cmd/svnfld
+    binary: svnfld
+    env: [CGO_ENABLED=0]                 # static binaries, cross-compilable
+    flags: [-trimpath]
+    # Hooks the existing var in cmd/svnfld/main.go. {{ .Version }} is "0.1.0"
+    # (no leading v); the build-info fallback in main.go prints the same
+    # string for `go install ...@v0.1.0`.
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    goos: [darwin, linux, windows]
+    goarch: [amd64, arm64]
+
+archives:
+  - formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+    # NOTICE is required: it covers the embedded HL7 dictionary data.
+    files: [LICENSE, NOTICE, README.md]
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  # Embed GitHub's auto-generated release notes (PR-based; categories in
+  # .github/release.yml). PRs reachable from the tag are listed, so
+  # develop -> main must be merged with a merge commit, not squashed.
+  use: github-native
+
+git:
+  # A v0.1.0 final tag's notes should span a v0.1.0-rc.1 rehearsal tag.
+  ignore_tags: ["*-rc*"]
+
+release:
+  prerelease: auto
+  # Deliberately not draft: true — GoReleaser uploads to a draft and
+  # publishes at the end, which suits immutable releases, and a draft
+  # combined with tap publishing could point at not-yet-public files.
