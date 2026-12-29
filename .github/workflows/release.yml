@@ -46,10 +46,16 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Separate fine-grained PAT for the Homebrew tap push (brews
+          # repository.token in .goreleaser.yaml); the release itself keeps
+          # using GITHUB_TOKEN.
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           # A final tag on the same commit as an rc must not resolve to the
           # rc again.
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
       - name: Attest build provenance
+        # A brews (tap push) failure must not skip provenance for the release.
+        if: always()
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           # SLSA provenance (L2) for every artifact, keyless via Sigstore.
