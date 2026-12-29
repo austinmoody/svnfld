@@ -18,7 +18,7 @@ go test ./...
 go test -race ./...                              # what CI runs
 go test ./hl7 -run TestRoundTripIsByteIdentical  # one test in one package
 go test ./internal/tui -run 'TestSave' -v        # regex over test names
-go test ./hl7 -run '^$' -fuzz '^FuzzParse$' -fuzztime 30s   # CI fuzz job; FuzzReader lives in ./hl7/mllp
+go test ./hl7 -run '^$' -fuzz '^FuzzParse$' -fuzztime 30s   # CI fuzz job also runs ^FuzzDiff$; FuzzReader lives in ./hl7/mllp
 gofmt -l .                                       # CI "tidy" job fails on any output
 go mod tidy && git diff --exit-code -- go.mod go.sum
 go build -ldflags "-X main.version=1.2.3" ./cmd/svnfld
