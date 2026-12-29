@@ -116,6 +116,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Options)
 			return runSend(args[1:], stdin, stdout, stderr, opts)
 		case "listen":
 			return runListen(args[1:], stdout, stderr, opts)
+		case "diff":
+			return runDiff(args[1:], stdin, stdout, stderr, opts)
 		}
 	}
 	fl, err := parseArgs(args, stderr)
@@ -362,6 +364,7 @@ func usage(w io.Writer) {
        svnfld send HOST:PORT [--tls ...] [--timeout D] [-f FILE]
        svnfld listen [HOST]:PORT [--out DIR] [--max-connections N] [--max-frame-size B]
                                 [--read-timeout D] [--tls --cert F --key F [--ca F]]
+       svnfld diff OLD NEW [--at PATH] [--json]
        svnfld --version
 
 View an HL7v2 message interactively, query one element of it, or dump it as
@@ -395,7 +398,19 @@ listen  accepts MLLP connections, writes every message out, and acknowledges it
   --tls               serve TLS with --cert/--key FILE; --ca FILE requires and
                       verifies client certificates
 
-exit status: 0 success, 1 no match or nothing to send, 2 usage error,
-             3 diagnostics with --strict, 4 transport or acknowledgement failure
+diff  compares two messages (or two batches, paired by index) and prints every
+      difference as a path-addressed change
+  OLD NEW         the two inputs; either may be - for stdin, but not both
+  --at PATH       diff only the subtrees PATH resolves to in both inputs
+  --json          one change object per line:
+                  {"path":"PID-5.1","kind":"changed","old":"EVE","new":"ADAM","message":1}
+  human output    ~ PATH: OLD -> NEW   + PATH: NEW   - PATH: OLD   ~ PATH: moved
+                  lines begin with "message N: " when either input holds
+                  multiple messages; an unpaired message prints as
+                  "message N: + (message)" / "message N: - (message)"
+
+exit status: 0 success, 1 no match or nothing to send (diff: differences found),
+             2 usage error, 3 diagnostics with --strict, 4 transport or
+             acknowledgement failure
 `)
 }
