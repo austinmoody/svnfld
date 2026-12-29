@@ -52,7 +52,7 @@ a segment named `PID.5` gives its first field the key `PID%2E5.1`, distinct from
 `svnfld 'A%B-1' --json`; an identifier that holds whitespace or any of `[ ] ( ) - .`
 cannot be addressed by a path.
 
-Flags: `-f FILE`, `--json`, `--ndjson`, `--raw`, `--all`, `--strict`, `--hl7-version V`
+Flags: `-f FILE` (`-f -` reads stdin), `--json`, `--ndjson`, `--raw`, `--all`, `--strict`, `--hl7-version V`
 (override the dictionary version read from MSH-12), `--version`. Parse diagnostics go to
 stderr; `--strict` turns them into exit status 3.
 
@@ -68,7 +68,7 @@ differences, `1` at least one change, `2` usage or input error.
 
 ### Install
 
-On macOS with Homebrew (Homebrew 7+ asks you to trust a third-party tap once):
+On macOS with Homebrew (Homebrew 6+ asks you to trust a third-party tap once):
 `brew tap austinmoody/tap && brew trust austinmoody/tap && brew install --cask svnfld`
 (the cask strips the Gatekeeper quarantine attribute on install). Or download the
 archive for your OS and architecture from
@@ -89,8 +89,9 @@ the screen, set the window title, or write the clipboard — and for `listen` th
 is a network peer. So when stdout is a terminal, message text written by query mode,
 `--json`, `send`, and `listen` (also with `--raw`) shows every C0, DEL, and C1 control
 character and every invalid UTF-8 byte as a visible escape: `\x1b` for ESC, `\x0d` for CR,
-`\u0085` for a C1 character. `send` and `listen` write each segment on its own line, and
-`--json` writes DEL and C1 as JSON `\u` escapes, so the output is still valid JSON that
+`\t` for tab, `\u0085` for a C1 character. `send` and `listen` write each segment on
+its own line, and `--json` writes DEL and C1 as JSON `\u` escapes, so the output is still
+valid JSON that
 decodes to the same keys and values. Text from a message or a peer on stderr (MSA-3,
 connection and TLS errors, the `listen` error log) is always escaped, terminal or not.
 
@@ -245,7 +246,8 @@ Build with a version string: `go build -ldflags "-X main.version=1.2.3" ./cmd/sv
 ```go
 import "github.com/austinmoody/svnfld/hl7"
 
-for _, item := range hl7.Ingest(input) {      // de-frames MLLP, splits batches
+for _, item := range hl7.Ingest(input) {          // de-frames MLLP, splits batches
+    if item.Kind != hl7.ItemMessage { continue }  // skip FHS/BHS/BTS/FTS envelopes
     m := item.Message
     fmt.Println(m.Value(m.Segment("PID").Field(5).Span))   // escape-decoded
     fmt.Println(m.Diagnostics)                             // anything unusual
