@@ -96,10 +96,12 @@ jobs:
           check-latest: true
       - name: FuzzParse 30s
         run: go test ./hl7 -run '^$' -fuzz '^FuzzParse$' -fuzztime 30s
+      - name: FuzzDiff 30s
+        run: go test ./hl7 -run '^$' -fuzz '^FuzzDiff$' -fuzztime 30s
       - name: upload crasher inputs
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: fuzz-crashers
-          path: hl7/testdata/fuzz/FuzzParse/
+          path: hl7/testdata/fuzz/
           if-no-files-found: ignore

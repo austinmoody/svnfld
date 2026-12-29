@@ -52,7 +52,7 @@ and by nothing else.
 | `diff/oru_value_change.hl7` | `corpus/oru_r01.hl7` | unchanged copy |
 | `diff/oru_value_change_new.hl7` | `corpus/oru_r01.hl7` | PID-8 changed from `M` to `F` |
 | `diff/oru_added_segment.hl7` | `corpus/oru_r01.hl7` | unchanged copy |
-| `diff/oru_added_segment_new.hl7` | `corpus/oru_r01.hl7` | `NTE|1||ADDED` segment inserted after the PID segment |
+| `diff/oru_added_segment_new.hl7` | `corpus/oru_r01.hl7` | `NTE\|1\|\|ADDED` segment inserted after the PID segment |
 | `diff/oru_removed_segment.hl7` | `corpus/oru_r01.hl7` | unchanged copy |
 | `diff/oru_removed_segment_new.hl7` | `corpus/oru_r01.hl7` | the second SPM segment is deleted |
 | `diff/rsp_moved_segment.hl7` | `corpus/rsp_k11.hl7` | unchanged copy |

@@ -8,6 +8,50 @@ import (
 	"testing"
 )
 
+// BenchmarkDiff self-diffs and cross-diffs messages with many fields and many
+// changed segments, the shapes that dominate diff cost. Run with:
+//
+//	go test ./hl7 -run '^$' -bench Diff -benchmem
+func BenchmarkDiff(b *testing.B) {
+	const fields = 40000
+	const segments = 2000
+	build := func(change bool) []byte {
+		var sb strings.Builder
+		sb.WriteString("MSH|^~\\&|A\rZZZ|")
+		for i := 0; i < fields; i++ {
+			if i > 0 {
+				sb.WriteByte('|')
+			}
+			sb.WriteString("f")
+		}
+		sb.WriteByte('\r')
+		for i := 0; i < segments; i++ {
+			sb.WriteString("OBX|1|")
+			if change && i%2 == 0 {
+				sb.WriteString("CHANGED")
+			} else {
+				sb.WriteString("same")
+			}
+			sb.WriteByte('\r')
+		}
+		return []byte(sb.String())
+	}
+	same := Parse(build(false))
+	other := Parse(build(true))
+	b.Run("SelfManyFields", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = Diff(same, same)
+		}
+	})
+	b.Run("ChangedSegments", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			_ = Diff(same, other)
+		}
+	})
+}
+
 // diffDir is the diff subcommand's fixture directory, kept beside the corpus
 // but outside its glob, so reading it is a test of its own.
 const diffDir = "../testdata/diff"
@@ -197,6 +241,47 @@ func TestDiffAt(t *testing.T) {
 			at:   "ZZZ-1",
 			want: nil,
 		},
+		{
+			name: "wildcard path pairs by occurrence, not list index",
+			a:    diffMSH + "OBX|1||X\rOBX|2\r",
+			b:    diffMSH + "OBX|1\rOBX|2||X\r",
+			at:   "OBX[*]-3",
+			want: []Change{
+				{Path: Path{Segment: "OBX", SegmentOccurrence: 1, Field: 3}, Kind: ChangeRemoved, Old: "X"},
+				{Path: Path{Segment: "OBX", SegmentOccurrence: 2, Field: 3}, Kind: ChangeAdded, New: "X"},
+			},
+		},
+		{
+			name: "wildcard repetition pairs by occurrence and repetition",
+			a:    diffMSH + "OBX|1||A~B\rOBX|2||C\r",
+			b:    diffMSH + "OBX|1||A\rOBX|2||C\r",
+			at:   "OBX[*]-3(*)",
+			want: []Change{{Path: Path{Segment: "OBX", SegmentOccurrence: 1, Field: 3, Repetition: 2}, Kind: ChangeRemoved, Old: "B"}},
+		},
+		{
+			name: "middle occurrence lacking the field does not shift pairing",
+			a:    diffMSH + "OBX|1||X\rOBX|2\r",
+			b:    diffMSH + "OBX|1\rOBX|2||Z\r",
+			at:   "OBX[*]-3",
+			want: []Change{
+				{Path: Path{Segment: "OBX", SegmentOccurrence: 1, Field: 3}, Kind: ChangeRemoved, Old: "X"},
+				{Path: Path{Segment: "OBX", SegmentOccurrence: 2, Field: 3}, Kind: ChangeAdded, New: "Z"},
+			},
+		},
+		{
+			name: "middle of three occurrences lacking the field",
+			a:    diffMSH + "OBX|1||X\rOBX|2\rOBX|3||Z\r",
+			b:    diffMSH + "OBX|1||X\rOBX|2||Y\rOBX|3||Z\r",
+			at:   "OBX[*]-3",
+			want: []Change{{Path: Path{Segment: "OBX", SegmentOccurrence: 2, Field: 3}, Kind: ChangeAdded, New: "Y"}},
+		},
+		{
+			name: "wildcard repetition with component",
+			a:    diffMSH + "PID|1||A^1~B^2\r",
+			b:    diffMSH + "PID|1||A^1~C^9\r",
+			at:   "PID-3(*).2",
+			want: []Change{{Path: Path{Segment: "PID", Field: 3, Repetition: 2, Component: 2}, Kind: ChangeChanged, Old: "2", New: "9"}},
+		},
 	})
 }
 
@@ -229,11 +314,44 @@ func TestDiffNeverMutatesAndSelfDiffsAcrossFixtures(t *testing.T) {
 		}
 		for _, g := range files {
 			other := Parse(g.Bytes)
-			_ = Diff(m, other)
+			checkChangePaths(t, m, other, Diff(m, other))
 			_ = DiffAt(m, other, mustPath(t, "PID-5.1"))
 		}
 		if after := string(m.Serialize()); after != before {
 			t.Errorf("%s: Serialize changed after diffing: %q -> %q", f.Name, before, after)
+		}
+	}
+}
+
+// checkChangePaths asserts the path property of a diff result: every change's
+// path resolves to exactly one element in each message that holds the node —
+// b for added/changed/moved, a for removed/changed/moved — and that element's
+// text equals the change's New (b side) or Old (a side), raw source for
+// segments and escape-decoded value below.
+func checkChangePaths(t testing.TB, a, b *Message, changes []Change) {
+	t.Helper()
+	text := func(m *Message, c Change) (string, bool) {
+		matches := m.Resolve(c.Path)
+		if len(matches) != 1 {
+			return "", false
+		}
+		if c.Path.Field == 0 {
+			return string(m.Raw(matches[0].Span)), true
+		}
+		return m.Value(matches[0].Span), true
+	}
+	for _, c := range changes {
+		if c.Kind != ChangeRemoved {
+			got, ok := text(b, c)
+			if !ok || got != c.New {
+				t.Errorf("change %v (%s): resolves in b to %q (ok=%v), want New %q", c.Path, c.Kind, got, ok, c.New)
+			}
+		}
+		if c.Kind != ChangeAdded {
+			got, ok := text(a, c)
+			if !ok || got != c.Old {
+				t.Errorf("change %v (%s): resolves in a to %q (ok=%v), want Old %q", c.Path, c.Kind, got, ok, c.Old)
+			}
 		}
 	}
 }
@@ -279,7 +397,8 @@ func FuzzDiff(f *testing.F) {
 	f.Fuzz(func(t *testing.T, aBytes, bBytes []byte) {
 		a, b := Parse(aBytes), Parse(bBytes)
 		beforeA, beforeB := string(a.Serialize()), string(b.Serialize())
-		_ = Diff(a, b)
+		changes := Diff(a, b)
+		checkChangePaths(t, a, b, changes)
 		for _, s := range []string{"MSH-2", "PID-5.1", "OBX[*]-3", "ZZZ-1", "PID"} {
 			p, err := ParsePath(s)
 			if err != nil {

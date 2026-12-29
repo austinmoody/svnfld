@@ -1,5 +1,5 @@
 // Package cli implements svnfld's command-line mode: path queries and flat
-// JSON output over one message or a batch, plus the send and listen MLLP
+// JSON output over one message or a batch, the send, listen, and diff
 // subcommands, with the exit-code contract the shell relies on. Everything
 // routes through [Run] so the whole surface is testable without a binary.
 package cli
@@ -23,7 +23,7 @@ import (
 // Exit statuses, fixed by the CLI contract.
 const (
 	ExitOK      = 0 // success
-	ExitNoMatch = 1 // the query matched nothing, or send had nothing to send
+	ExitNoMatch = 1 // the query matched nothing, send had nothing to send, or diff reported changes
 	ExitUsage   = 2 // bad arguments, unreadable input, malformed path
 	ExitStrict  = 3 // --strict and at least one queried message has diagnostics
 	// ExitTransport is send or listen failing at the transport level —

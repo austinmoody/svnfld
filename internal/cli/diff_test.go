@@ -64,6 +64,7 @@ func writeTemp(t *testing.T, dir, name, content string) string {
 }
 
 func TestDiffSubcommand(t *testing.T) {
+	dir2 := t.TempDir()
 	vc := diffFixturePath("oru_value_change.hl7")
 	vcn := diffFixturePath("oru_value_change_new.hl7")
 	added := diffFixturePath("oru_added_segment.hl7")
@@ -215,11 +216,30 @@ func TestDiffSubcommand(t *testing.T) {
 			exit:    ExitOK,
 		},
 		{
-			name:   "--at matching nothing: empty stdout, stderr note, exit 0",
-			args:   []string{"diff", vc, vcn, "--at", "ZZZ-1"},
-			outHas: []string{},
-			errHas: []string{"matched nothing"},
-			exit:   ExitOK,
+			name:    "--at matching nothing: empty stdout, stderr note, exit 0",
+			args:    []string{"diff", vc, vcn, "--at", "ZZZ-1"},
+			wantOut: "",
+			errHas:  []string{"matched nothing"},
+			exit:    ExitOK,
+		},
+		{
+			name:    "--at with unequal batches and no match anywhere: empty stdout, exit 0",
+			args:    []string{"diff", batch5, batch4, "--at", "ZZZ-1"},
+			wantOut: "",
+			errHas:  []string{"matched nothing"},
+			exit:    ExitOK,
+		},
+		{
+			name:   "--at empty value is a usage error",
+			args:   []string{"diff", vc, vcn, "--at", ""},
+			errHas: []string{"--at"},
+			exit:   ExitUsage,
+		},
+		{
+			name:   "-f empty is still rejected",
+			args:   []string{"diff", "-f", "", vc, vcn},
+			errHas: []string{"-f is not valid for diff"},
+			exit:   ExitUsage,
 		},
 		{
 			name:   "--at malformed path is a usage error",
@@ -236,7 +256,13 @@ func TestDiffSubcommand(t *testing.T) {
 		{
 			name:   "diagnostics on stderr do not change the exit status",
 			args:   []string{"diff", fixturePath("garbage.hl7"), fixturePath("garbage.hl7")},
-			errHas: []string{"No MSH segment found"},
+			errHas: []string{"old: missingHeaderSegment", "new: missingHeaderSegment"},
+			exit:   ExitOK,
+		},
+		{
+			name:   "unknown MSH-12 warns on both sides like query mode",
+			args:   []string{"diff", writeTemp(t, dir2, "noversion.hl7", "MSH|^~\\&|A\rPID|1||X\r"), writeTemp(t, dir2, "noversion2.hl7", "MSH|^~\\&|A\rPID|1||X\r")},
+			errHas: []string{"old: unknownVersion", "new: unknownVersion"},
 			exit:   ExitOK,
 		},
 		{
@@ -264,6 +290,55 @@ func readFile(t *testing.T, path string) string {
 func TestDiffInlinePairs(t *testing.T) {
 	dir := t.TempDir()
 	msh := "MSH|^~\\&|A|B|||20240101||ADT^A01|1|P|2.5.1\r"
+
+	// Two two-message batches differing only inside message 2.
+	msg1 := "MSH|^~\\&|A|B|||20240101||ADT^A01|1|P|2.5.1\rPID|1||ONE\rNTE|1||NOTE\r"
+	msg2 := "MSH|^~\\&|A|B|||20240101||ADT^A01|2|P|2.5.1\rPID|1||TWO\r"
+	batchA := writeTemp(t, dir, "batch_a.hl7", msg1+msg2)
+	batchB := writeTemp(t, dir, "batch_b.hl7", msg1+"MSH|^~\\&|A|B|||20240101||ADT^A01|2|P|2.5.1\rPID|1||TWO_B\r")
+	// OLD holds two messages, NEW one; the path exists only in message 1.
+	batchC := writeTemp(t, dir, "batch_c.hl7", msg1)
+	// An envelope-only input yields zero messages.
+	envelopeOnly := writeTemp(t, dir, "envelope_only.hl7", "FHS|^~\\&|A\rBHS|^~\\&|A\rBTS|1|\rFTS|1|\r")
+	single := writeTemp(t, dir, "single.hl7", msh+"PID|1||X\r")
+	runDiffCases(t, []diffCase{
+		{
+			name:    "change inside a paired batch message is prefixed",
+			args:    []string{"diff", batchA, batchB},
+			wantOut: "message 2: ~ PID-3: TWO -> TWO_B\n",
+			exit:    ExitNoMatch,
+		},
+		{
+			name:    "--at skips an unpaired message that does not contain the path",
+			args:    []string{"diff", batchA, batchC, "--at", "NTE-1"},
+			wantOut: "",
+			exit:    ExitOK,
+		},
+		{
+			name:    "--at reports an unpaired message's matched elements at their own paths",
+			args:    []string{"diff", writeTemp(t, dir, "batch_d.hl7", msg1+"MSH|^~\\&|A|B|||20240101||ADT^A01|2|P|2.5.1\rPID|1||TWO\rNTE|1||OTHER\r"), batchC, "--at", "NTE-3"},
+			wantOut: "message 2: - NTE-3: OTHER\n",
+			exit:    ExitNoMatch,
+		},
+		{
+			name:    "--at unpaired message as json has a real path",
+			args:    []string{"diff", writeTemp(t, dir, "batch_e.hl7", msg1+"MSH|^~\\&|A|B|||20240101||ADT^A01|2|P|2.5.1\rPID|1||TWO\rNTE|1||OTHER\r"), batchC, "--at", "NTE-3", "--json"},
+			wantOut: `{"path":"NTE-3","kind":"removed","old":"OTHER","new":"","message":2}` + "\n",
+			exit:    ExitNoMatch,
+		},
+		{
+			name:    "envelope-only input against itself: exit 0, no output",
+			args:    []string{"diff", envelopeOnly, envelopeOnly},
+			wantOut: "",
+			exit:    ExitOK,
+		},
+		{
+			name:    "envelope-only old input reports the new message as added",
+			args:    []string{"diff", envelopeOnly, single},
+			wantOut: "message 1: + (message)\n",
+			exit:    ExitNoMatch,
+		},
+	})
 
 	// A value change at a split leaf renders the leaf's canonical path.
 	oldPath := writeTemp(t, dir, "old.hl7", msh+"PID|1||X||EVE^A^L\r")

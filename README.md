@@ -224,7 +224,9 @@ present on only one side prints as `message N: + (message)` or `message N: - (me
 With `--at PATH` only the subtrees the path resolves to in both inputs are compared, so an
 added segment under the path is still reported at its own path (`--at 'OBX[*]-3'` reports a
 new third OBX at `OBX[3]-3`); a path that matches nothing anywhere prints a note on stderr
-and exits 0. With `--json` the output is NDJSON, one object per change:
+and exits 0. Under `--at`, an unpaired batch message reports each element the path resolves
+to in it, as added/removed at its own path. Moved segments are a whole-message concept and
+are not reported under `--at`. With `--json` the output is NDJSON, one object per change:
 `{"path":"PID-5.1","kind":"changed","old":"EVE","new":"ADAM","message":1}` — `path` is empty
 for an unpaired whole message, and `message` is the 1-based message index. On a terminal,
 control characters in the output are escaped (as `\x7f`/`\u0085` in human output, as JSON
@@ -271,12 +273,14 @@ _ = l.Serve()
 ```sh
 go test ./...
 go test -run Fuzz -fuzz FuzzParse -fuzztime 60s ./hl7
+go test -run Fuzz -fuzz FuzzDiff -fuzztime 60s ./hl7
 go test -run Fuzz -fuzz FuzzReader -fuzztime 60s ./hl7/mllp
 go vet ./... && golangci-lint run
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same on every PR into `develop` or `main`: build,
-vet, race-enabled tests, golangci-lint, a gofmt / `go mod tidy` drift check, and 30 seconds of
-`FuzzParse`. All four checks must be green to merge (`.github/rulesets/`).
+vet, race-enabled tests, golangci-lint, a gofmt / `go mod tidy` drift check, and 30 seconds
+each of `FuzzParse` and `FuzzDiff`. All four checks must be green to merge
+(`.github/rulesets/`).
 
 Licensed under the Apache License 2.0 — see `LICENSE` and `NOTICE`.

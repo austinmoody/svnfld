@@ -8,6 +8,7 @@ import (
 	"strconv"
 
 	"github.com/austinmoody/svnfld/hl7"
+	"github.com/austinmoody/svnfld/hl7/spec"
 	"github.com/austinmoody/svnfld/internal/termtext"
 )
 
@@ -37,7 +38,12 @@ func runDiff(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Opti
 		}
 		return ExitUsage
 	}
-	if fl.file != "" {
+	// Visit reports which flags were actually set, so an empty value is still
+	// a use of the flag: -f "" is rejected like any -f, and --at "" is a
+	// malformed path, not an absent flag.
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if set["f"] {
 		_, _ = fmt.Fprintln(stderr, "svnfld: -f is not valid for diff: the two inputs are the positional operands OLD NEW")
 		return ExitUsage
 	}
@@ -56,7 +62,7 @@ func runDiff(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Opti
 		return ExitUsage
 	}
 	var at hl7.Path
-	if fl.at != "" {
+	if set["at"] {
 		var err error
 		at, err = hl7.ParsePath(fl.at)
 		if err != nil {
@@ -75,47 +81,97 @@ func runDiff(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Opti
 		_, _ = fmt.Fprintf(stderr, "svnfld: %v\n", err)
 		return ExitUsage
 	}
-	reportDiagnostics(stderr, oldMsgs)
-	reportDiagnostics(stderr, newMsgs)
+	for _, m := range oldMsgs {
+		// Version detection attaches the unknown-version diagnostic, as in
+		// query mode; it cannot fail with an empty override.
+		_, _ = spec.DetectVersionWithOverride(m, "")
+	}
+	for _, m := range newMsgs {
+		_, _ = spec.DetectVersionWithOverride(m, "")
+	}
+	reportSideDiagnostics(stderr, "old", oldMsgs)
+	reportSideDiagnostics(stderr, "new", newMsgs)
+
+	if set["at"] && !pathMatchesAny(oldMsgs, at) && !pathMatchesAny(newMsgs, at) {
+		_, _ = fmt.Fprintf(stderr, "svnfld: --at %q matched nothing in either input\n", fl.at)
+		return ExitOK
+	}
 
 	batch := len(oldMsgs) > 1 || len(newMsgs) > 1
+	empty := hl7.Parse(nil)
 	total := 0
-	matchedAny := false
 	n := max(len(oldMsgs), len(newMsgs))
 	for i := 0; i < n; i++ {
 		idx := i + 1
 		switch {
 		case i < len(oldMsgs) && i < len(newMsgs):
 			var changes []hl7.Change
-			if fl.at != "" {
-				matchedAny = matchedAny || len(oldMsgs[i].Resolve(at)) > 0 || len(newMsgs[i].Resolve(at)) > 0
+			if set["at"] {
 				changes = hl7.DiffAt(oldMsgs[i], newMsgs[i], at)
 			} else {
 				changes = hl7.Diff(oldMsgs[i], newMsgs[i])
 			}
-			for _, c := range changes {
-				total++
-				if fl.json {
-					writeDiffJSON(stdout, c, idx, opts.StdoutIsTerminal)
-				} else {
-					writeDiffLine(stdout, c, idx, batch, opts.StdoutIsTerminal)
-				}
-			}
+			total += writeChanges(stdout, changes, idx, batch, fl.json, opts.StdoutIsTerminal)
 		case i < len(oldMsgs):
-			total++
-			writeUnpairedMessage(stdout, idx, false, oldMsgs[i].Serialize(), fl.json, opts.StdoutIsTerminal)
+			if set["at"] {
+				// Under --at an unpaired message reports each element the
+				// path resolves to in it, as removed at its own path.
+				total += writeChanges(stdout, hl7.DiffAt(oldMsgs[i], empty, at), idx, batch, fl.json, opts.StdoutIsTerminal)
+			} else {
+				total++
+				writeUnpairedMessage(stdout, idx, false, oldMsgs[i].Serialize(), fl.json, opts.StdoutIsTerminal)
+			}
 		default:
-			total++
-			writeUnpairedMessage(stdout, idx, true, newMsgs[i].Serialize(), fl.json, opts.StdoutIsTerminal)
+			if set["at"] {
+				total += writeChanges(stdout, hl7.DiffAt(empty, newMsgs[i], at), idx, batch, fl.json, opts.StdoutIsTerminal)
+			} else {
+				total++
+				writeUnpairedMessage(stdout, idx, true, newMsgs[i].Serialize(), fl.json, opts.StdoutIsTerminal)
+			}
 		}
-	}
-	if fl.at != "" && !matchedAny {
-		_, _ = fmt.Fprintf(stderr, "svnfld: --at %q matched nothing in either input\n", fl.at)
 	}
 	if total > 0 {
 		return ExitNoMatch
 	}
 	return ExitOK
+}
+
+// writeChanges writes each change in the selected output form and returns how
+// many were written.
+func writeChanges(w io.Writer, changes []hl7.Change, idx int, batch, json, terminal bool) int {
+	for _, c := range changes {
+		if json {
+			writeDiffJSON(w, c, idx, terminal)
+		} else {
+			writeDiffLine(w, c, idx, batch, terminal)
+		}
+	}
+	return len(changes)
+}
+
+// pathMatchesAny reports whether the path resolves to at least one element in
+// any of the messages.
+func pathMatchesAny(messages []*hl7.Message, p hl7.Path) bool {
+	for _, m := range messages {
+		if len(m.Resolve(p)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// reportSideDiagnostics writes one input's diagnostics to stderr, labeled
+// with which side of the diff they came from.
+func reportSideDiagnostics(w io.Writer, side string, messages []*hl7.Message) {
+	for i, m := range messages {
+		for _, d := range m.Diagnostics {
+			if len(messages) > 1 {
+				_, _ = fmt.Fprintf(w, "%s message %d: %s\n", side, i+1, d)
+			} else {
+				_, _ = fmt.Fprintf(w, "%s: %s\n", side, d)
+			}
+		}
+	}
 }
 
 // writeDiffLine writes one change in the human-readable form: `~ PATH: OLD

@@ -1,7 +1,6 @@
 package hl7
 
 import (
-	"bytes"
 	"sort"
 )
 
@@ -49,38 +48,94 @@ type Change struct {
 // Diff never mutates either message and never fails: like [Parse], it accepts
 // any input, and depends on nothing outside the standard library.
 func Diff(a, b *Message) []Change {
-	d := &differ{a: a, b: b}
+	d := newDiffer(a, b)
 	d.segments()
 	return d.out
 }
 
-// DiffAt resolves p in both messages, pairs the resolved elements by position,
-// and compares each pair as a subtree with the same rules as [Diff]. An
+// DiffAt resolves p in both messages, pairs the resolved elements by their
+// concrete position — segment occurrence and repetition, the levels a wildcard
+// in the path can expand — and compares each pair as a subtree with the same
+// rules as [Diff]. Pairing by position rather than by list index keeps an
+// element that resolves in only one input from shifting the pairing of every
+// element after it, and merging the two sides in ascending position order keeps
+// the change order identical to what [Diff] reports for the same nodes. An
 // element that resolves in only one input is reported as added or removed at
 // its own path, also when its parent is absent from the other input. A path
 // that resolves nowhere yields an empty slice.
+//
+// Moved segments are never reported here: a move is relative to segments
+// outside the path, and only whole-message [Diff] detects them.
 func DiffAt(a, b *Message, p Path) []Change {
-	d := &differ{a: a, b: b}
+	d := newDiffer(a, b)
 	ma := a.Resolve(p)
 	mb := b.Resolve(p)
-	n := max(len(ma), len(mb))
-	for i := 0; i < n; i++ {
+	aByKey := make(map[atKey]Match, len(ma))
+	bByKey := make(map[atKey]Match, len(mb))
+	keys := make(map[atKey]struct{}, len(ma)+len(mb))
+	for _, m := range ma {
+		k := atKey{m.SegmentOccurrence, m.Repetition}
+		aByKey[k] = m
+		keys[k] = struct{}{}
+	}
+	for _, m := range mb {
+		k := atKey{m.SegmentOccurrence, m.Repetition}
+		bByKey[k] = m
+		keys[k] = struct{}{}
+	}
+	sorted := make([]atKey, 0, len(keys))
+	for k := range keys {
+		sorted = append(sorted, k)
+	}
+	sort.Slice(sorted, func(i, j int) bool {
+		if sorted[i].occ != sorted[j].occ {
+			return sorted[i].occ < sorted[j].occ
+		}
+		return sorted[i].rep < sorted[j].rep
+	})
+	for _, k := range sorted {
+		am, aok := aByKey[k]
+		bm, bok := bByKey[k]
 		switch {
-		case i < len(ma) && i < len(mb):
-			d.subtree(refOf(ma[i]), refOf(mb[i]))
-		case i < len(ma):
-			d.unpaired(refOf(ma[i]), false)
+		case aok && bok:
+			d.subtree(refOf(am), refOf(bm))
+		case aok:
+			d.unpaired(refOf(am), false)
 		default:
-			d.unpaired(refOf(mb[i]), true)
+			d.unpaired(refOf(bm), true)
 		}
 	}
 	return d.out
 }
 
-// differ carries the two messages through one comparison.
+// atKey is the concrete position a resolved match pairs on: the segment
+// occurrence and the field repetition. The path fixes every other level.
+type atKey struct {
+	occ int
+	rep int
+}
+
+// differ carries the two messages through one comparison, with memoized
+// lookups so that rendering a node's path and span stays amortized O(1) per
+// node even in a message with many segments or fields.
 type differ struct {
 	a, b *Message
 	out  []Change
+
+	segCounts map[*Message]map[string]int
+	segIndex  map[*Message]map[segKey]int
+	fields    map[*Message]map[fieldKey]*Field
+}
+
+// newDiffer returns a differ with its lookup caches initialized.
+func newDiffer(a, b *Message) *differ {
+	return &differ{
+		a:         a,
+		b:         b,
+		segCounts: map[*Message]map[string]int{},
+		segIndex:  map[*Message]map[segKey]int{},
+		fields:    map[*Message]map[fieldKey]*Field{},
+	}
 }
 
 // ref identifies one node in one message: the segment by its 1-based index
@@ -105,6 +160,12 @@ type segKey struct {
 	occ int
 }
 
+// fieldKey pairs a segment index with a field number.
+type fieldKey struct {
+	seg    int
+	number int
+}
+
 // segPair is a pair of segment indexes, 0-based; a negative a means the
 // segment exists only in b.
 type segPair struct{ a, b int }
@@ -112,13 +173,12 @@ type segPair struct{ a, b int }
 // segments pairs the two messages' segments and diffs them in b's order,
 // reporting moved segments and unpaired segments on either side.
 func (d *differ) segments() {
-	aIdx := segmentIndex(d.a)
 	pairs := make([]segPair, len(d.b.Segments))
 	pairedA := make([]bool, len(d.a.Segments))
 	var paired []segPair
 	for bi := range d.b.Segments {
 		k := segKey{string(d.b.Raw(d.b.Segments[bi].ID)), d.b.Segments[bi].Occurrence}
-		if ai, ok := aIdx[k]; ok {
+		if ai := d.segmentIndexOf(d.a, k); ai >= 0 {
 			pairs[bi] = segPair{ai, bi}
 			pairedA[ai] = true
 			paired = append(paired, segPair{ai, bi})
@@ -147,16 +207,6 @@ func (d *differ) segments() {
 			d.unpaired(ref{d.a, ai + 1, 0, 0, 0, 0}, false)
 		}
 	}
-}
-
-// segmentIndex maps each of a message's segments by identifier and occurrence
-// to its 0-based index.
-func segmentIndex(m *Message) map[segKey]int {
-	idx := make(map[segKey]int, len(m.Segments))
-	for i := range m.Segments {
-		idx[segKey{string(m.Raw(m.Segments[i].ID)), m.Segments[i].Occurrence}] = i
-	}
-	return idx
 }
 
 // movedSet reports which paired segments sit outside a longest common
@@ -217,12 +267,10 @@ func (d *differ) segment(ra, rb ref) {
 	aFields := fieldIndex(sa)
 	pairedA := make([]bool, len(sa.Fields))
 	for _, fb := range sb.Fields {
-		ra2 := ref{d.a, ra.seg, 0, 0, 0, 0}
 		rb2 := ref{d.b, rb.seg, fb.Number, 0, 0, 0}
 		if ai, ok := aFields[fb.Number]; ok {
 			pairedA[ai] = true
-			ra2.field = sa.Fields[ai].Number
-			d.field(ra2, rb2)
+			d.field(ref{d.a, ra.seg, sa.Fields[ai].Number, 0, 0, 0}, rb2)
 		} else {
 			d.unpaired(rb2, true)
 		}
@@ -247,8 +295,8 @@ func fieldIndex(s *Segment) map[int]int {
 // field with no repetitions — MSH-1, MSH-2, and the FHS/BHS equivalents —
 // is itself the leaf and compares whole.
 func (d *differ) field(ra, rb ref) {
-	fa := d.fieldOf(ra)
-	fb := d.fieldOf(rb)
+	fa := d.fieldNode(ra)
+	fb := d.fieldNode(rb)
 	if fa == nil || fb == nil {
 		return
 	}
@@ -270,8 +318,8 @@ func (d *differ) field(ra, rb ref) {
 
 // repetition diffs one paired repetition's components by position.
 func (d *differ) repetition(ra, rb ref) {
-	pa := d.repOf(ra)
-	pb := d.repOf(rb)
+	pa := d.repNode(ra)
+	pb := d.repNode(rb)
 	if pa == nil || pb == nil {
 		return
 	}
@@ -290,8 +338,8 @@ func (d *differ) repetition(ra, rb ref) {
 
 // component diffs one paired component's subcomponents by position.
 func (d *differ) component(ra, rb ref) {
-	pa := d.compOf(ra)
-	pb := d.compOf(rb)
+	pa := d.compNode(ra)
+	pb := d.compNode(rb)
 	if pa == nil || pb == nil {
 		return
 	}
@@ -376,7 +424,7 @@ func (d *differ) spanOf(r ref) Span {
 	if r.field == 0 {
 		return seg.Span
 	}
-	f := seg.Field(r.field)
+	f := d.fieldNode(r)
 	if f == nil {
 		return Span{}
 	}
@@ -403,27 +451,43 @@ func (d *differ) spanOf(r ref) Span {
 	return comp.Subcomponents[r.sub-1].Span
 }
 
-// fieldOf returns the field a ref addresses at its field level, or nil when
-// the ref runs past the tree.
-func (d *differ) fieldOf(r ref) *Field {
+// fieldNode returns the field a ref addresses, or nil when the ref runs past
+// the tree. The parser places field number n at Fields[n-1], so that slot is
+// checked first; a hand-built Segment falls back to a scan, memoized.
+func (d *differ) fieldNode(r ref) *Field {
 	if r.m == nil || r.seg < 1 || r.seg > len(r.m.Segments) {
 		return nil
 	}
-	return r.m.Segments[r.seg-1].Field(r.field)
+	seg := &r.m.Segments[r.seg-1]
+	if r.field >= 1 && r.field <= len(seg.Fields) && seg.Fields[r.field-1].Number == r.field {
+		return &seg.Fields[r.field-1]
+	}
+	bySeg := d.fields[r.m]
+	if bySeg == nil {
+		bySeg = map[fieldKey]*Field{}
+		d.fields[r.m] = bySeg
+	}
+	k := fieldKey{r.seg, r.field}
+	if f, ok := bySeg[k]; ok {
+		return f
+	}
+	f := seg.Field(r.field)
+	bySeg[k] = f
+	return f
 }
 
-// repOf returns the repetition a ref addresses, or nil.
-func (d *differ) repOf(r ref) *Repetition {
-	f := d.fieldOf(r)
+// repNode returns the repetition a ref addresses, or nil.
+func (d *differ) repNode(r ref) *Repetition {
+	f := d.fieldNode(r)
 	if f == nil || r.rep < 1 || r.rep > len(f.Repetitions) {
 		return nil
 	}
 	return &f.Repetitions[r.rep-1]
 }
 
-// compOf returns the component a ref addresses, or nil.
-func (d *differ) compOf(r ref) *Component {
-	rep := d.repOf(r)
+// compNode returns the component a ref addresses, or nil.
+func (d *differ) compNode(r ref) *Component {
+	rep := d.repNode(r)
 	if rep == nil || r.comp < 1 || r.comp > len(rep.Components) {
 		return nil
 	}
@@ -448,26 +512,29 @@ func (d *differ) pathOf(ra, rb ref) Path {
 		other = d.a
 	}
 	seg := &m.Segments[r.seg-1]
-	id := m.Raw(seg.ID)
-	p := Path{Segment: string(id)}
-	if m.countSegments(id) > 1 || other.countSegments(id) > 1 {
+	id := string(m.Raw(seg.ID))
+	p := Path{Segment: id}
+	if d.countSegments(m, id) > 1 || d.countSegments(other, id) > 1 {
 		p.SegmentOccurrence = seg.Occurrence
 	}
 	if r.field == 0 {
 		return p
 	}
 	p.Field = r.field
-	os := otherSegment(other, id, seg.Occurrence)
-	reps := repCount(m, seg, r.field)
-	otherReps := repCount(other, os, r.field)
+	osIdx := d.segmentIndexOf(other, segKey{id, seg.Occurrence})
+	if osIdx >= 0 {
+		osIdx++
+	}
+	reps := d.repCount(m, r.seg, r.field)
+	otherReps := d.repCount(other, osIdx, r.field)
 	if r.rep != 0 && (reps > 1 || otherReps > 1) {
 		p.Repetition = r.rep
 	}
 	if r.comp == 0 && r.sub == 0 {
 		return p
 	}
-	comps, subs := compCounts(m, seg, r.field, r.rep, r.comp)
-	otherComps, otherSubs := compCounts(other, os, r.field, r.rep, r.comp)
+	comps, subs := d.compCounts(m, r.seg, r.field, r.rep, r.comp)
+	otherComps, otherSubs := d.compCounts(other, osIdx, r.field, r.rep, r.comp)
 	showSub := r.sub != 0 && (subs > 1 || otherSubs > 1)
 	if r.comp != 0 && (comps > 1 || otherComps > 1 || showSub) {
 		p.Component = r.comp
@@ -478,23 +545,45 @@ func (d *differ) pathOf(ra, rb ref) Path {
 	return p
 }
 
-// otherSegment returns the segment with the given identifier and occurrence,
-// or nil.
-func otherSegment(m *Message, id []byte, occ int) *Segment {
-	for i := range m.Segments {
-		if m.Segments[i].Occurrence == occ && bytes.Equal(m.Raw(m.Segments[i].ID), id) {
-			return &m.Segments[i]
-		}
-	}
-	return nil
+// countSegments is [Message.countSegments], memoized per message via a
+// one-pass index built on first use.
+func (d *differ) countSegments(m *Message, id string) int {
+	d.ensureSegIndex(m)
+	return d.segCounts[m][id]
 }
 
-// repCount is the number of repetitions the field holds, 0 when absent.
-func repCount(m *Message, seg *Segment, field int) int {
-	if m == nil || seg == nil {
-		return 0
+// segmentIndexOf returns the 0-based index of the segment with key k in m, or
+// -1, memoized per message via a one-pass index built on first use.
+func (d *differ) segmentIndexOf(m *Message, k segKey) int {
+	d.ensureSegIndex(m)
+	idx, ok := d.segIndex[m][k]
+	if !ok {
+		return -1
 	}
-	f := seg.Field(field)
+	return idx
+}
+
+// ensureSegIndex builds the per-message segment index and identifier counts in
+// one pass, so later lookups are O(1).
+func (d *differ) ensureSegIndex(m *Message) {
+	if _, ok := d.segIndex[m]; ok {
+		return
+	}
+	byKey := make(map[segKey]int, len(m.Segments))
+	counts := make(map[string]int, len(m.Segments))
+	for i := range m.Segments {
+		id := string(m.Raw(m.Segments[i].ID))
+		byKey[segKey{id, m.Segments[i].Occurrence}] = i
+		counts[id]++
+	}
+	d.segIndex[m] = byKey
+	d.segCounts[m] = counts
+}
+
+// repCount is the number of repetitions the field at (segIdx, field) holds,
+// 0 when the message, segment, or field is absent.
+func (d *differ) repCount(m *Message, segIdx, field int) int {
+	f := d.fieldNode(ref{m, segIdx, field, 0, 0, 0})
 	if f == nil {
 		return 0
 	}
@@ -503,11 +592,8 @@ func repCount(m *Message, seg *Segment, field int) int {
 
 // compCounts is the repetition's component count and, when comp is valid,
 // that component's subcomponent count.
-func compCounts(m *Message, seg *Segment, field, rep, comp int) (comps, subs int) {
-	if m == nil || seg == nil {
-		return 0, 0
-	}
-	f := seg.Field(field)
+func (d *differ) compCounts(m *Message, segIdx, field, rep, comp int) (comps, subs int) {
+	f := d.fieldNode(ref{m, segIdx, field, 0, 0, 0})
 	if f == nil || rep < 1 || rep > len(f.Repetitions) {
 		return 0, 0
 	}
