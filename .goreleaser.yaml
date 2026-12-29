@@ -42,3 +42,35 @@ release:
   # Deliberately not draft: true — GoReleaser uploads to a draft and
   # publishes at the end, which suits immutable releases, and a draft
   # combined with tap publishing could point at not-yet-public files.
+
+# Publish the macOS/Linux cask to the Homebrew tap on every final tag.
+# The release itself keeps using GITHUB_TOKEN; the tap push uses the
+# fine-grained PAT from HOMEBREW_TAP_TOKEN (repo secret) via
+# repository.token. skip_upload: auto keeps -rc* rehearsal tags from
+# publishing a prerelease cask. (brews/formulas is deprecated in v2 and
+# removed at v3 — homebrew_casks is the maintained pipe. OpenSpec change
+# "homebrew-tap".)
+homebrew_casks:
+  - name: svnfld
+    repository:
+      owner: austinmoody
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    commit_author:
+      name: svnfld-bot
+      email: svnfld-bot@users.noreply.github.com
+    homepage: https://github.com/austinmoody/svnfld
+    description: Sevenfold — an HL7v2 viewer, editor, and query tool for the terminal
+    binaries:
+      - svnfld
+    skip_upload: auto
+    # The binary is unsigned; cask downloads are quarantined on macOS, so
+    # strip the quarantine attribute after install (v2.20.7 documented
+    # pattern). Without signing/notarization this is required.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/svnfld"]
+          end

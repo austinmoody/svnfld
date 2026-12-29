@@ -61,11 +61,15 @@ bind failure).
 
 ### Install
 
-Download the archive for your OS and architecture from
+On macOS with Homebrew (Homebrew 7+ asks you to trust a third-party tap once):
+`brew tap austinmoody/tap && brew trust austinmoody/tap && brew install --cask svnfld`
+(the cask strips the Gatekeeper quarantine attribute on install). Or download the
+archive for your OS and architecture from
 [GitHub Releases](https://github.com/austinmoody/svnfld/releases), or use Go:
 `go install github.com/austinmoody/svnfld/cmd/svnfld@latest`. Until the macOS binary
-is signed and notarized, Gatekeeper may refuse it on first run — System Settings →
-Privacy & Security → "Open Anyway", or `xattr -dr com.apple.quarantine svnfld`. Windows
+is signed and notarized, Gatekeeper may refuse a downloaded binary on first run —
+System Settings → Privacy & Security → "Open Anyway", or
+`xattr -dr com.apple.quarantine svnfld`. Windows
 may warn about or block the unsigned `.exe` when launched from Explorer (launching it
 from a terminal usually avoids the SmartScreen prompt). Verify a download against the
 release's attestation with `gh attestation verify <file> --repo austinmoody/svnfld`,
