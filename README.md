@@ -31,6 +31,12 @@ svnfld listen :2575                    # ACK everything AA, messages to stdout
 svnfld listen :2575 --out captured/    # one file per message
 svnfld listen :2575 --max-connections 32 --max-frame-size 4194304 --read-timeout 30s
 svnfld listen :2575 --tls --cert srv.pem --key srv.key --ca clients.pem
+
+svnfld diff old.hl7 new.hl7            # ~ PID-5.1: EVE -> ADAM; exit 1 when different
+svnfld diff old.hl7 - < new.hl7       # either side may be - for stdin (not both)
+svnfld diff old.hl7 new.hl7 --at 'OBX[*]-3'   # only the subtrees this path resolves to
+svnfld diff old.hl7 new.hl7 --json    # {"path":"PID-5.1","kind":"changed","old":"EVE","new":"ADAM","message":1}
+svnfld diff batch_a.hl7 batch_b.hl7   # messages pair by index; "message 5: + (message)" if unpaired
 ```
 
 Paths are `SEG-F.C.S` with `[n]`/`[*]` for segment occurrence and `(n)`/`(*)` for field
@@ -46,14 +52,15 @@ a segment named `PID.5` gives its first field the key `PID%2E5.1`, distinct from
 `svnfld 'A%B-1' --json`; an identifier that holds whitespace or any of `[ ] ( ) - .`
 cannot be addressed by a path.
 
-Flags: `-f FILE`, `--json`, `--ndjson`, `--raw`, `--all`, `--strict`, `--hl7-version V`
+Flags: `-f FILE` (`-f -` reads stdin), `--json`, `--ndjson`, `--raw`, `--all`, `--strict`, `--hl7-version V`
 (override the dictionary version read from MSH-12), `--version`. Parse diagnostics go to
 stderr; `--strict` turns them into exit status 3.
 
-Exit status: `0` success, `1` no match (or nothing to send), `2` usage error, `3`
-diagnostics present with `--strict`, `4` transport or acknowledgement failure (`send`:
-connection, TLS, timeout, missing/malformed ACK, or any `AE`/`AR`/`CE`/`CR`; `listen`:
-bind failure).
+Exit status: `0` success, `1` no match (or nothing to send; for `diff`, differences
+were reported), `2` usage error, `3` diagnostics present with `--strict`, `4` transport or
+acknowledgement failure (`send`: connection, TLS, timeout, missing/malformed ACK, or any
+`AE`/`AR`/`CE`/`CR`; `listen`: bind failure). `diff` uses `0`/`1`/`2` only: `0` no reported
+differences, `1` at least one change, `2` usage or input error.
 
 `--version` prints the build's version: the release tag for release binaries and for
 `go install ...@vX.Y.Z` (both print e.g. `0.1.0`), `dev-<commit>[-dirty]` for a local
@@ -61,7 +68,7 @@ bind failure).
 
 ### Install
 
-On macOS with Homebrew (Homebrew 7+ asks you to trust a third-party tap once):
+On macOS with Homebrew (Homebrew 6+ asks you to trust a third-party tap once):
 `brew tap austinmoody/tap && brew trust austinmoody/tap && brew install --cask svnfld`
 (the cask strips the Gatekeeper quarantine attribute on install). Or download the
 archive for your OS and architecture from
@@ -82,8 +89,9 @@ the screen, set the window title, or write the clipboard — and for `listen` th
 is a network peer. So when stdout is a terminal, message text written by query mode,
 `--json`, `send`, and `listen` (also with `--raw`) shows every C0, DEL, and C1 control
 character and every invalid UTF-8 byte as a visible escape: `\x1b` for ESC, `\x0d` for CR,
-`\u0085` for a C1 character. `send` and `listen` write each segment on its own line, and
-`--json` writes DEL and C1 as JSON `\u` escapes, so the output is still valid JSON that
+`\t` for tab, `\u0085` for a C1 character. `send` and `listen` write each segment on
+its own line, and `--json` writes DEL and C1 as JSON `\u` escapes, so the output is still
+valid JSON that
 decodes to the same keys and values. Text from a message or a peer on stderr (MSA-3,
 connection and TLS errors, the `listen` error log) is always escaped, terminal or not.
 
@@ -194,6 +202,43 @@ Saved targets and TLS profiles are not implemented yet; when they are, they will
 `os.UserConfigDir()/svnfld/` (`~/.config/svnfld/` on Linux, `~/Library/Application
 Support/svnfld/` on macOS).
 
+### diff
+
+`svnfld diff OLD NEW [--at PATH] [--json]` compares two messages — or two batches, whose
+messages pair up by index — and prints every difference as a path-addressed change, following
+`diff(1)` conventions. OLD and NEW are file paths, and either may be `-` for stdin, but not
+both; `-f` is not accepted (`diff` takes its inputs as operands). Parse diagnostics from
+either input go to stderr without affecting the exit status.
+
+Without flags, each change is one line on stdout:
+
+```sh
+svnfld diff old.hl7 new.hl7
+# ~ PID-5.1: EVE -> ADAM     a changed value
+# + NK1[2]: NK1|2|...        an added node (segments print their raw source)
+# - SPM[2]: SPM|1|...        a removed node
+# ~ PD1: moved               a segment whose relative order changed
+```
+
+Lines begin with `message N: ` when either input holds multiple messages, and a message
+present on only one side prints as `message N: + (message)` or `message N: - (message)`.
+With `--at PATH` only the subtrees the path resolves to in both inputs are compared, so an
+added segment under the path is still reported at its own path (`--at 'OBX[*]-3'` reports a
+new third OBX at `OBX[3]-3`); a path that matches nothing anywhere prints a note on stderr
+and exits 0. Under `--at`, an unpaired batch message reports each element the path resolves
+to in it, as added/removed at its own path. Moved segments are a whole-message concept and
+are not reported under `--at`. With `--json` the output is NDJSON, one object per change:
+`{"path":"PID-5.1","kind":"changed","old":"EVE","new":"ADAM","message":1}` — `path` is empty
+for an unpaired whole message, and `message` is the 1-based message index. On a terminal,
+control characters in the output are escaped (as `\x7f`/`\u0085` in human output, as JSON
+`\u` escapes with `--json`); a pipe gets the exact bytes.
+
+Exit status: `0` no reported differences, `1` at least one change was reported, `2` usage or
+input error (bad flags, unreadable input, malformed `--at` path, empty operand, both sides
+`-`). Values compare escape-decoded, so a difference that is only an escape-encoding change
+(`\X41\BC` vs `ABC`) reports nothing, while a delimiter change surfaces at MSH-1/MSH-2.
+The library form is `hl7.Diff(a, b)` / `hl7.DiffAt(a, b, path)`, returning `[]hl7.Change`.
+
 Build with a version string: `go build -ldflags "-X main.version=1.2.3" ./cmd/svnfld`.
 
 ### Library
@@ -201,7 +246,8 @@ Build with a version string: `go build -ldflags "-X main.version=1.2.3" ./cmd/sv
 ```go
 import "github.com/austinmoody/svnfld/hl7"
 
-for _, item := range hl7.Ingest(input) {      // de-frames MLLP, splits batches
+for _, item := range hl7.Ingest(input) {          // de-frames MLLP, splits batches
+    if item.Kind != hl7.ItemMessage { continue }  // skip FHS/BHS/BTS/FTS envelopes
     m := item.Message
     fmt.Println(m.Value(m.Segment("PID").Field(5).Span))   // escape-decoded
     fmt.Println(m.Diagnostics)                             // anything unusual
@@ -229,12 +275,14 @@ _ = l.Serve()
 ```sh
 go test ./...
 go test -run Fuzz -fuzz FuzzParse -fuzztime 60s ./hl7
+go test -run Fuzz -fuzz FuzzDiff -fuzztime 60s ./hl7
 go test -run Fuzz -fuzz FuzzReader -fuzztime 60s ./hl7/mllp
 go vet ./... && golangci-lint run
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same on every PR into `develop` or `main`: build,
-vet, race-enabled tests, golangci-lint, a gofmt / `go mod tidy` drift check, and 30 seconds of
-`FuzzParse`. All four checks must be green to merge (`.github/rulesets/`).
+vet, race-enabled tests, golangci-lint, a gofmt / `go mod tidy` drift check, and 30 seconds
+each of `FuzzParse` and `FuzzDiff`. All four checks must be green to merge
+(`.github/rulesets/`).
 
 Licensed under the Apache License 2.0 — see `LICENSE` and `NOTICE`.

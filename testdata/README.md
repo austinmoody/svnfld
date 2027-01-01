@@ -49,6 +49,22 @@ and by nothing else.
 | `mllp/two_frames_no_trailing_cr.mllp` | `mllp/two_frames.mllp` | the final CR of each framed message is removed |
 | `mllp/leading_garbage.mllp` | `mllp/single.mllp` | preceded by the bytes `junk\x00\xff before` |
 | `mllp/truncated.mllp` | `corpus/oru_r01_v24.hl7` | a start-of-block byte and the first 40 bytes, with no end-of-block |
+| `diff/oru_value_change.hl7` | `corpus/oru_r01.hl7` | unchanged copy |
+| `diff/oru_value_change_new.hl7` | `corpus/oru_r01.hl7` | PID-8 changed from `M` to `F` |
+| `diff/oru_added_segment.hl7` | `corpus/oru_r01.hl7` | unchanged copy |
+| `diff/oru_added_segment_new.hl7` | `corpus/oru_r01.hl7` | `NTE\|1\|\|ADDED` segment inserted after the PID segment |
+| `diff/oru_removed_segment.hl7` | `corpus/oru_r01.hl7` | unchanged copy |
+| `diff/oru_removed_segment_new.hl7` | `corpus/oru_r01.hl7` | the second SPM segment is deleted |
+| `diff/rsp_moved_segment.hl7` | `corpus/rsp_k11.hl7` | unchanged copy |
+| `diff/rsp_moved_segment_new.hl7` | `corpus/rsp_k11.hl7` | the NK1 segment is moved ahead of the PD1 segment |
+| `diff/rsp_repetition_change.hl7` | `corpus/rsp_k11.hl7` | unchanged copy |
+| `diff/rsp_repetition_change_new.hl7` | `corpus/rsp_k11.hl7` | PID-3 gains a third repetition, `~111^^^MYEHR^MR` |
+| `diff/batch_five.hl7` | `corpus/batch.hl7` | unchanged copy |
+| `diff/batch_four.hl7` | `corpus/batch.hl7` | the fifth (last) message is deleted; FHS/BHS/BTS/FTS are untouched |
+
+The files under `diff/` are the `diff` subcommand's fixture pairs, each pair differing in
+exactly the way its name says; the delimiter-only pair is the existing
+`corpus/rsp_k11.hl7` / `corpus/nonstandard_delims.hl7`, which differ only at MSH-1/MSH-2.
 
 An MLLP frame is `0x0B`, the message bytes, `0x1C 0x0D`. See
 [`mllp/README.md`](mllp/README.md) for what each MLLP fixture is expected to

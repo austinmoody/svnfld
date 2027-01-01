@@ -34,5 +34,10 @@
 // decoded text, escaping delimiters so a value cannot change structure; a raw
 // Edit is the escape hatch for structural changes such as deleting a segment.
 //
+// [Diff] and [DiffAt] compare two messages and report every difference as a
+// path-addressed [Change] — value changes, added or removed nodes, and moved
+// segments — comparing values escape-decoded and never mutating either
+// message, so the lossless invariant holds across a comparison too.
+//
 // The package depends only on the Go standard library.
 package hl7

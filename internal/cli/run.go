@@ -1,5 +1,5 @@
 // Package cli implements svnfld's command-line mode: path queries and flat
-// JSON output over one message or a batch, plus the send and listen MLLP
+// JSON output over one message or a batch, the send, listen, and diff
 // subcommands, with the exit-code contract the shell relies on. Everything
 // routes through [Run] so the whole surface is testable without a binary.
 package cli
@@ -23,7 +23,7 @@ import (
 // Exit statuses, fixed by the CLI contract.
 const (
 	ExitOK      = 0 // success
-	ExitNoMatch = 1 // the query matched nothing, or send had nothing to send
+	ExitNoMatch = 1 // the query matched nothing, send had nothing to send, or diff reported changes
 	ExitUsage   = 2 // bad arguments, unreadable input, malformed path
 	ExitStrict  = 3 // --strict and at least one queried message has diagnostics
 	// ExitTransport is send or listen failing at the transport level —
@@ -116,6 +116,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, opts Options)
 			return runSend(args[1:], stdin, stdout, stderr, opts)
 		case "listen":
 			return runListen(args[1:], stdout, stderr, opts)
+		case "diff":
+			return runDiff(args[1:], stdin, stdout, stderr, opts)
 		}
 	}
 	fl, err := parseArgs(args, stderr)
@@ -362,6 +364,7 @@ func usage(w io.Writer) {
        svnfld send HOST:PORT [--tls ...] [--timeout D] [-f FILE]
        svnfld listen [HOST]:PORT [--out DIR] [--max-connections N] [--max-frame-size B]
                                 [--read-timeout D] [--tls --cert F --key F [--ca F]]
+       svnfld diff OLD NEW [--at PATH] [--json]
        svnfld --version
 
 View an HL7v2 message interactively, query one element of it, or dump it as
@@ -395,7 +398,19 @@ listen  accepts MLLP connections, writes every message out, and acknowledges it
   --tls               serve TLS with --cert/--key FILE; --ca FILE requires and
                       verifies client certificates
 
-exit status: 0 success, 1 no match or nothing to send, 2 usage error,
-             3 diagnostics with --strict, 4 transport or acknowledgement failure
+diff  compares two messages (or two batches, paired by index) and prints every
+      difference as a path-addressed change
+  OLD NEW         the two inputs; either may be - for stdin, but not both
+  --at PATH       diff only the subtrees PATH resolves to in both inputs
+  --json          one change object per line:
+                  {"path":"PID-5.1","kind":"changed","old":"EVE","new":"ADAM","message":1}
+  human output    ~ PATH: OLD -> NEW   + PATH: NEW   - PATH: OLD   ~ PATH: moved
+                  lines begin with "message N: " when either input holds
+                  multiple messages; an unpaired message prints as
+                  "message N: + (message)" / "message N: - (message)"
+
+exit status: 0 success, 1 no match or nothing to send (diff: differences found),
+             2 usage error, 3 diagnostics with --strict, 4 transport or
+             acknowledgement failure
 `)
 }
