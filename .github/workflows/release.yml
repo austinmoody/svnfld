@@ -29,9 +29,9 @@ jobs:
           fetch-depth: 0   # full history for changelog / release notes
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # Build releases with Go stable, not go.mod's 1.24.2:
-          # govulncheck reports 24 reachable stdlib vulns on 1.24.2, none
-          # on current stable.
+          # Build releases with Go stable, not the go.mod floor (1.26.0):
+          # govulncheck has reported reachable stdlib vulns on the floor
+          # version (24 on 1.24.2), none on current stable.
           go-version: stable
           check-latest: true
           cache: false   # release builds must not restore a shared Actions cache
