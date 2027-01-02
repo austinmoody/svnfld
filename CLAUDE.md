@@ -6,7 +6,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Sevenfold (`svnfld`): a single Go binary that is both an interactive HL7v2 viewer/editor
 (Bubble Tea TUI) and a "jq for HL7v2" CLI (path query, flat JSON, MLLP `send`/`listen`).
-Module `github.com/austinmoody/svnfld`, Go 1.24. `README.md` documents the user-facing
+Module `github.com/austinmoody/svnfld`, Go 1.26 (the `go` directive floor in go.mod).
+`README.md` documents the user-facing
 CLI flags, path grammar, exit codes, and viewer keys — read it before changing behaviour.
 
 ## Commands
